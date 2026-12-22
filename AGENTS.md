@@ -1,6 +1,6 @@
 # THE LAW v2 conventions
 
-- Work on `rebirth/*` branches. Never push to `main`, never deploy, never delete an `archive/*` tag.
+- Work on `rebirth/*` branches. Never push to `main`, never deploy, never delete a branch listed in `docs/ARCHIVE.md`.
 - This repository is public: no plot, twist or ending in code, tests, docs or commit messages.
 - `core/` is pure: no DOM, no clock, no randomness, no renderer, no dependency. State is always replayed from the journal, never stored.
 - Nothing may be held against the player unless an event in the journal says they did it.

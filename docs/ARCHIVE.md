@@ -1,6 +1,15 @@
 # Archive de la première version
 
-Le 22 décembre 2026, chaque branche du dépôt a reçu une étiquette `archive/2026-12-22/<branche>`. Les branches d’origine n’ont été ni modifiées ni supprimées. Une copie hors ligne (`the-law-archive-2026-12-22.bundle`) contient tout l’historique, y compris les têtes des demandes de fusion ; elle a été restaurée et comparée branche par branche.
+Les quinze branches de la première version sont toujours sur GitHub, ni modifiées ni supprimées. Le tableau fixe l’état de chacune au 22 décembre 2026.
+
+Une copie hors ligne (`the-law-archive-2026-12-22.bundle`, remise à Ryad) contient tout l’historique, y compris les têtes des demandes de fusion. Elle a été restaurée et comparée branche par branche.
+
+Les étiquettes `archive/2026-12-22/*` existent dans cette copie mais **pas encore sur GitHub** : l’envoi d’étiquettes a été refusé à Claude. Tant qu’elles n’y sont pas, ne supprimer aucune branche. Pour les envoyer :
+
+```sh
+git fetch the-law-archive-2026-12-22.bundle 'refs/tags/archive/*:refs/tags/archive/*'
+git push origin 'refs/tags/archive/*'
+```
 
 | Branche                               | Commit         |
 | ------------------------------------- | -------------- |
@@ -20,10 +29,10 @@ Le 22 décembre 2026, chaque branche du dépôt a reçu une étiquette `archive/
 | `main`                                | `c3655e97d6c0` |
 | `ux/intensive-pass-20260927`          | `17c614dc889e` |
 
-Retrouver une version :
+Consulter une version :
 
 ```sh
-git switch -c consultation archive/2026-12-22/main
+git switch -c consultation <commit du tableau>
 ```
 
 Restaurer depuis la copie hors ligne :
