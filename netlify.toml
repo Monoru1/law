@@ -1,5 +1,7 @@
+# v2 is under reconstruction: nothing on this branch may be deployed.
+# In Netlify, an `ignore` command that exits 0 cancels the build.
+# REMOVE THIS FILE, deliberately, the day v2 is ready to ship. If this branch
+# is merged into main while it is here, production stops updating (it is not
+# taken down).
 [build]
-command = "pnpm build"
-
-[build.environment]
-NODE_VERSION = "24"
+ignore = "exit 0"

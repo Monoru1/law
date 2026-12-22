@@ -2,9 +2,5 @@ packages:
   - .
 allowBuilds:
   esbuild: true
-  unrs-resolver: true
 onlyBuiltDependencies:
   - esbuild
-  - unrs-resolver
-overrides:
-  source-map-js: '>=1.2.2'
