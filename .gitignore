@@ -8,3 +8,6 @@ test-results
 debug.log
 *.tsbuildinfo
 .claude/settings.local.json
+dist
+private
+tools/models
