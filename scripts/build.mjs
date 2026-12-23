@@ -40,7 +40,7 @@ await build({
     '@law/web/production': join(root, 'web/src/production.ts'),
   },
 });
-for (const file of ['style.css', 'fonts', 'manifest.webmanifest', '_headers'])
+for (const file of ['style.css', 'fonts', 'manifest.json', '_headers'])
   await cp(join(root, 'web', file), join(out, file), { recursive: true });
 // Icons and shared picture of this scene.
 await cp(join(resolve(scene), 'site'), out, { recursive: true }).catch(

@@ -213,8 +213,10 @@ export class Player {
       },
       from,
     );
+    this.resumed = from !== undefined;
     this.listen();
   }
+  private readonly resumed: boolean;
 
   async start(): Promise<void> {
     await this.sound.start();
@@ -772,15 +774,20 @@ export class Player {
 
   private readonly frame = (now: number): void => {
     this.handle = requestAnimationFrame(this.frame);
-    const dt = Math.min((now - this.last) / 1000, 0.1);
+    // Voices play in real time: a slow machine draws less, but the story
+    // must not fall behind them.
+    const dt = Math.min((now - this.last) / 1000, 1);
     this.last = now;
     this.readPad();
     if (this.paused || document.hidden) return;
-    this.tick(dt);
+    for (let left = dt; left > 0; left -= 0.1) this.tick(Math.min(left, 0.1));
     if (!this.set) return;
     this.draw();
     // Lower the resolution before the player notices a stutter.
-    this.slow = dt > 0.03 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+    this.slow =
+      dt > 0.03
+        ? this.slow + (dt > 0.12 ? 9 : 1)
+        : Math.max(0, this.slow - 0.5);
     if (this.slow > 45 && this.renderer.quality > 0.4) {
       this.renderer.quality -= 0.15;
       this.slow = 0;
