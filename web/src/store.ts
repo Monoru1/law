@@ -67,7 +67,7 @@ export const readSettings = (): Settings => {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
   return {
-    language: 'fr',
+    language: navigator.language.startsWith('fr') ? 'fr' : 'en',
     voices: true,
     calmCamera: calm,
     textSize: 0,

@@ -272,6 +272,9 @@ button:focus-visible {
 .marks button:is(:hover, :focus-visible, .picked) > span::before {
   scale: 1.7;
 }
+.marks button.beyond > span {
+  color: var(--dim);
+}
 .marks button:focus-visible {
   outline: none;
 }
@@ -332,6 +335,9 @@ button:focus-visible {
   font-size: clamp(54px, 9vw, 128px);
   line-height: 1;
   text-shadow: 0 0 60px #000;
+}
+#game:has(#menu:not([hidden])) #title {
+  opacity: 0;
 }
 #title nav,
 #menu {

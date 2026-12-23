@@ -123,6 +123,7 @@ class Opening {
     this.stop = () => {
       cancelAnimationFrame(this.handle);
       removeEventListener('pointermove', move);
+      this.renderer.dispose();
     };
   }
 
@@ -222,7 +223,7 @@ export const run = async (
     (window as { law?: Player }).law = player;
   };
 
-  const showTitle = () => {
+  const showTitle = (event?: unknown) => {
     player?.stop();
     player = undefined;
     menu.hidden = true;
@@ -232,7 +233,8 @@ export const run = async (
     opening?.stop();
     opening = new Opening(canvas, first, library, settings.calmCamera);
     fillTitle();
-    titleMenu.querySelector('button')?.focus({ preventScroll: true });
+    // No focus ring on the very first picture.
+    if (event) titleMenu.querySelector('button')?.focus();
   };
 
   const fillTitle = (list = false) => {
@@ -277,7 +279,7 @@ export const run = async (
   const ending = (production: Production) => {
     const page = production.epilogue?.(settings.language);
     menuButton.hidden = true;
-    if (!page) return showTitle();
+    if (!page) return showTitle(true);
     epilogue.replaceChildren(
       make('h2', page.title),
       ...page.blocks.flatMap((block) => {
@@ -295,7 +297,7 @@ export const run = async (
         );
         return [make('h3', block.heading), list];
       }),
-      button(say().title, showTitle),
+      button(say().title, () => showTitle(true)),
     );
     epilogue.hidden = false;
     epilogue.scrollTop = 0;
@@ -335,7 +337,7 @@ export const run = async (
       button(say().resume, close),
       button(say().settings, () => openSettings()),
       ...(document.fullscreenEnabled ? [button(say().full, fullScreen)] : []),
-      button(say().title, showTitle),
+      button(say().title, () => showTitle(true)),
       make('p', say().keys),
     );
   };

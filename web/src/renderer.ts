@@ -140,10 +140,31 @@ export class Renderer {
     this.library = library;
     this.budget = budget;
     this.setUp();
-    canvas.addEventListener('webglcontextlost', (event) =>
-      event.preventDefault(),
+    const { signal } = this.life;
+    canvas.addEventListener(
+      'webglcontextlost',
+      (event) => event.preventDefault(),
+      { signal },
     );
-    canvas.addEventListener('webglcontextrestored', () => this.setUp());
+    canvas.addEventListener('webglcontextrestored', () => this.setUp(), {
+      signal,
+    });
+  }
+
+  private readonly life = new AbortController();
+
+  /** Gives the graphics memory back: the canvas is about to serve again. */
+  dispose(): void {
+    this.life.abort();
+    const { gl } = this;
+    for (const { texture } of this.textures.values()) gl.deleteTexture(texture);
+    for (const texture of [this.clip, this.film, this.blank])
+      gl.deleteTexture(texture);
+    for (const program of Object.values(this.programs))
+      gl.deleteProgram(program.id);
+    gl.deleteBuffer(this.quad);
+    gl.deleteBuffer(this.dust);
+    this.textures.clear();
   }
 
   private setUp(): void {

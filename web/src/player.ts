@@ -249,6 +249,7 @@ export class Player {
     }
     this.abort.abort();
     this.sound.close();
+    this.renderer.dispose();
     this.root.replaceChildren();
   }
 
@@ -437,8 +438,12 @@ export class Player {
       const scale = height / view.height;
       const x = (at.x - view.x) * scale + width / 2;
       const y = (at.y - view.y) * scale + height / 2;
+      // What is out of sight waits at the edge of the screen.
+      const half = (node.firstElementChild?.clientWidth ?? 90) / 2 + 10;
+      const seen = x > 0 && x < width;
+      node.classList.toggle('beyond', !seen);
       (node as HTMLElement).style.translate =
-        `${x.toFixed(1)}px ${clamp(y, 40, height - 60).toFixed(1)}px`;
+        `${clamp(x, half, width - half).toFixed(1)}px ${clamp(y, 40, height - 60).toFixed(1)}px`;
     }
   }
 
@@ -559,6 +564,8 @@ export class Player {
       this.view.y = this.frameY();
       this.view.height = this.frameHeight() * (set.kind === 'room' ? 1 : 0.965);
     }
+    const film = set.film && this.clips.get(set.film);
+    if (film) film.currentTime = 0;
     this.sound.place(set.ambience, set.stations ?? {});
     this.ui.page.classList.remove('on');
     // The next places of the story download while this one is played.

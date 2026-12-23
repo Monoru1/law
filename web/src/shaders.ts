@@ -100,7 +100,7 @@ void main() {
   }
   if (uPanes == 0 && uDim < .5 && uRain > 0.) {
     vec3 near = textureLod(uTex, uv, 6.5).rgb;
-    c += (near + .015) * streaks((w - uCam.xy) / uCam.z, uTime, .08) * uRain * .42;
+    c += (near + .015) * streaks((w - uCam.xy) / uCam.z, uTime, .08) * uRain * .34;
   }
   if (uMist > 0.) {
     vec3 far_ = textureLod(uTex, uv, 7.).rgb;
