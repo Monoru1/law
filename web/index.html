@@ -2,16 +2,46 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8" />
-    <title>THE LAW: REBIRTH</title>
+    <title>THE LAW: REBIRTH — QUICONQUE</title>
     <meta
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Playwrite+FR+Trad:wght@300&family=Spectral:ital@0;1&display=swap"
+    <meta
+      name="description"
+      content="Vous avez dit quiconque. Une nuit, une chaise vide, une règle que vous faites écrire. Horreur psychologique, à jouer dans le navigateur."
     />
-    <link rel="icon" href="data:," />
+    <!-- First public preview, for tests: not for search engines yet. -->
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#000000" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:site_name" content="THE LAW: REBIRTH" />
+    <meta property="og:title" content="QUICONQUE — THE LAW: REBIRTH" />
+    <meta
+      property="og:description"
+      content="« Vous avez dit quiconque. » Une nuit, une chaise vide, une règle que vous faites écrire."
+    />
+    <meta property="og:url" content="%SITE%/" />
+    <meta property="og:image" content="%SITE%/partage.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Une chaise en bois vide sur une route mouillée, la nuit, devant un silo."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="icon-180.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link
+      rel="preload"
+      href="fonts/spectral-latin-400-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -20,9 +50,13 @@
       <div id="stage" tabindex="-1"></div>
       <button id="menu-button" type="button" hidden></button>
       <section id="title">
-        <h1>Quiconque</h1>
+        <header>
+          <p id="series">THE LAW: REBIRTH</p>
+          <h1>QUICONQUE</h1>
+          <p id="quote">« Vous avez dit quiconque. »</p>
+        </header>
         <nav id="title-menu"></nav>
-        <p id="hint"></p>
+        <p id="hint">Un instant</p>
       </section>
       <section id="epilogue" hidden></section>
       <section
@@ -33,6 +67,7 @@
         hidden
       ></section>
     </div>
+    <noscript>Ce jeu a besoin de JavaScript.</noscript>
     <script type="module" src="main.js"></script>
   </body>
 </html>

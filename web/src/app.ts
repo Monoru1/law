@@ -6,12 +6,14 @@ import {
   type Save,
   type Settings,
 } from './player.ts';
-import type { Production } from './production.ts';
+import type { Production, SetDef } from './production.ts';
 import { Renderer } from './renderer.ts';
 import { readSettings, Store, writeSettings } from './store.ts';
 
 const words = {
   fr: {
+    page: 'THE LAW: REBIRTH — QUICONQUE',
+    quote: '« Vous avez dit quiconque. »',
     hint: 'Un casque change tout. Horreur psychologique : une mort, de la culpabilité, aucune image violente.',
     fresh: 'Nouvelle nuit',
     resume: 'Reprendre',
@@ -43,6 +45,8 @@ const words = {
     end: 'Fin de la première nuit',
   },
   en: {
+    page: 'THE LAW: REBIRTH — QUICONQUE',
+    quote: '“You said whoever.”',
     hint: 'Headphones change everything. Psychological horror: a death, guilt, no violent images.',
     fresh: 'New night',
     resume: 'Resume',
@@ -94,6 +98,8 @@ const button = (text: string, run: () => void): HTMLButtonElement => {
 class Opening {
   private readonly renderer: Renderer;
   private readonly production: Production;
+  private readonly library: Library;
+  private set: SetDef | undefined;
   private handle = 0;
   private time = 0;
   private fade = 0;
@@ -106,6 +112,7 @@ class Opening {
     calm: boolean,
   ) {
     this.production = production;
+    this.library = library;
     this.renderer = new Renderer(canvas, library, 110);
     let last = performance.now();
     const move = (event: PointerEvent) =>
@@ -132,7 +139,19 @@ class Opening {
   private x = 0;
   private y = 0;
   draw(dt: number, canvas: HTMLCanvasElement): void {
-    const set = this.production.sets.titre!;
+    // A tall screen has its own picture, once it is there.
+    const tall = this.production.sets['titre-haut'];
+    const narrow = canvas.clientWidth < canvas.clientHeight * 0.9;
+    const wanted =
+      tall && narrow ? tall : (this.production.sets.titre ?? tall!);
+    for (const name of picturesOf(this.production, wanted))
+      void this.library.load(name).catch(() => undefined);
+    if (this.set !== wanted && this.library.get(wanted.image)) {
+      this.set = wanted;
+      this.fade = 0;
+    }
+    const { set } = this;
+    if (!set) return;
     this.time += dt;
     this.fade = Math.min(1, this.fade + dt / 2.5);
     this.x += (this.pointer[0]! - this.x) * Math.min(1, dt * 2);
@@ -220,7 +239,9 @@ export const run = async (
     menuButton.textContent = say().pause;
     stage.focus();
     void player.start();
-    (window as { law?: Player }).law = player;
+    // For automatic checks only: ?essai
+    if (new URLSearchParams(location.search).has('essai'))
+      (window as { law?: Player }).law = player;
   };
 
   const showTitle = (event?: unknown) => {
@@ -239,7 +260,9 @@ export const run = async (
 
   const fillTitle = (list = false) => {
     document.documentElement.lang = settings.language;
+    document.title = say().page;
     hint.textContent = typeset(say().hint);
+    get('quote').textContent = typeset(say().quote);
     const { last } = store;
     if (list) {
       titleMenu.replaceChildren(
@@ -466,13 +489,33 @@ export const run = async (
 
   // ---- Opening ----
 
+  /** The first minutes download while the title is on screen. */
+  const warm = async () => {
+    const { last } = store;
+    const places = Object.keys(first.sets).filter(
+      (id) => !id.startsWith('titre'),
+    );
+    const from = last ? [] : places.slice(0, 4);
+    for (const id of from)
+      await Promise.all(
+        picturesOf(first, first.sets[id]!).map((name) => library.load(name)),
+      ).catch(() => null);
+    for (const id of Object.keys(first.voices))
+      void library.file(`voix/${id}.mp3`).catch(() => null);
+  };
+
   hint.textContent = say().loading;
+  const narrow = innerWidth < innerHeight * 0.9;
+  const cover = (narrow && first.sets['titre-haut']) || first.sets.titre!;
   try {
     await Promise.all(
-      picturesOf(first, first.sets.titre!).map((name) => library.load(name)),
+      picturesOf(first, cover).map((name) => library.load(name)),
     );
     showTitle();
   } catch {
     hint.textContent = say().failed;
+    return;
   }
+  title.classList.add('ready');
+  void warm();
 };

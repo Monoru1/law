@@ -146,6 +146,7 @@ export class Player {
     | 'page'
     | 'marks'
     | 'ring'
+    | 'wait'
     | 'live',
     HTMLElement
   >;
@@ -182,6 +183,7 @@ export class Player {
       choices: make('choices'),
       rule: make('rule'),
       ring: make('ring'),
+      wait: make('wait'),
       live: make('live'),
     };
     this.ui.live.setAttribute('aria-live', 'polite');
@@ -217,29 +219,49 @@ export class Player {
   async start(): Promise<void> {
     await this.sound.start();
     this.apply();
-    for (const id of Object.keys(this.production.voices))
-      void this.sound
-        .load(id, `${this.production.base}voix/${id}.mp3`)
-        .catch(() => undefined);
-    for (const [id, clip] of Object.entries(this.production.clips ?? {})) {
-      if (this.settings.light) break;
-      const video = document.createElement('video');
-      const file = this.production.base + clip.file;
-      Object.assign(video, { muted: true, playsInline: true, preload: 'auto' });
-      // Kept in memory: replays start at once, even from a plain server.
-      video.onerror = () => {
-        video.onerror = null;
-        video.src = file;
-      };
-      void fetch(file)
-        .then((response) => response.blob())
-        .then((blob) => (video.src = URL.createObjectURL(blob)))
-        .catch(() => (video.src = file));
-      this.clips.set(id, video);
-    }
+    const waiting = setTimeout(() => this.waits(true), 700);
+    const voices = Promise.all(
+      Object.keys(this.production.voices).map((id) =>
+        this.sound
+          .load(id, this.library.file(`voix/${id}.mp3`))
+          .catch(() => undefined),
+      ),
+    );
+    void this.loadClips(voices);
+    // Nobody should speak without a voice because the line was slow, but a
+    // very slow connection still gets to play.
+    await Promise.race([voices, new Promise((done) => setTimeout(done, 8000))]);
+    clearTimeout(waiting);
+    this.waits(false);
+    if (this.abort.signal.aborted) return;
     this.last = performance.now();
     this.handle = requestAnimationFrame(this.frame);
   }
+
+  /** Filmed reactions, one after the other, once the voices are there. */
+  private async loadClips(voices: Promise<unknown>): Promise<void> {
+    if (this.settings.light) return;
+    await voices;
+    for (const [id, clip] of Object.entries(this.production.clips ?? {})) {
+      const file = await this.library.file(clip.file).catch(() => undefined);
+      if (this.abort.signal.aborted) return;
+      // Without its film, a scene plays with the painted faces.
+      if (!file) continue;
+      const video = document.createElement('video');
+      Object.assign(video, { muted: true, playsInline: true, preload: 'auto' });
+      // Kept in memory: replays start at once, even from a plain server.
+      video.src = URL.createObjectURL(file);
+      this.clips.set(id, video);
+    }
+  }
+
+  private waits(on: boolean): void {
+    const { wait } = this.ui;
+    wait.textContent =
+      this.settings.language === 'fr' ? 'Un instant' : 'One moment';
+    wait.classList.toggle('on', on);
+  }
+  private late = 0;
 
   stop(): void {
     cancelAnimationFrame(this.handle);
@@ -786,6 +808,10 @@ export class Player {
     this.time += dt;
     const { view, light, lightGoal, ui } = this;
     this.changePlace(dt);
+    // The next place is still on its way: say so instead of a black screen.
+    this.late = this.next && !this.next.ready ? this.late + dt : 0;
+    if (this.late > 1.5 !== ui.wait.classList.contains('on'))
+      this.waits(this.late > 1.5);
     if (!this.set) {
       // Nothing on screen yet: the first cue opens the first place.
       if (!this.next) this.director.update(dt);

@@ -19,7 +19,11 @@ Reconstruction depuis zéro. Le moteur est ici ; le contenu jouable reste privé
 pnpm install
 pnpm check   # format, types, tests
 pnpm check:scene private/<scène>   # joue des milliers de parties sans écran
-pnpm build:scene private/<scène>   # produit dist/
+pnpm build:scene private/<scène>   # produit dist/ (SITE=https://… pour les liens partagés)
 ```
 
 Ce dépôt est public. Le scénario, les révélations et les fins n'y figurent pas.
+
+## Mise en ligne
+
+`dist/` est le site complet : rien d’autre n’est publié. Il se dépose tel quel sur le projet Netlify `the-law-rebirth`, séparé de l’ancienne production. `dist/version.json` dit quel commit est en ligne. `web/_headers` ferme le site aux moteurs de recherche et n’autorise aucune ressource extérieure.

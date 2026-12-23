@@ -1,4 +1,4 @@
-/** Pictures of the game, fetched when a place is about to be needed. */
+/** Pictures, voices and films, fetched shortly before they are needed. */
 export type Picture = HTMLImageElement | ImageBitmap | HTMLCanvasElement;
 
 export class Library {
@@ -50,6 +50,41 @@ export class Library {
       });
     this.ready.set(name, picture);
     return picture;
+  }
+
+  // ---- Voices and films ----
+
+  private readonly files = new Map<string, Promise<Blob>>();
+  private readonly waiting: (() => void)[] = [];
+  private busy = 0;
+
+  /** A whole file kept in memory. Few at a time: pictures come first. */
+  file(name: string): Promise<Blob> {
+    const known = this.files.get(name);
+    if (known) return known;
+    const work = this.download(name);
+    this.files.set(name, work);
+    work.catch(() => this.files.delete(name));
+    return work;
+  }
+
+  private async download(name: string): Promise<Blob> {
+    if (this.busy >= 4) await new Promise<void>((go) => this.waiting.push(go));
+    this.busy++;
+    try {
+      for (let tries = 0; ; tries++)
+        try {
+          const response = await fetch(this.base + name);
+          if (!response.ok) throw new Error(`${name}: ${response.status}`);
+          return await response.blob();
+        } catch (error) {
+          if (tries === 3) throw error;
+          await new Promise((done) => setTimeout(done, 600 * 2 ** tries));
+        }
+    } finally {
+      this.busy--;
+      this.waiting.shift()?.();
+    }
   }
 
   forget(name: string): void {

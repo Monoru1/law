@@ -811,13 +811,10 @@ export class RoomSound {
     }
   }
 
-  async load(id: string, url: string): Promise<void> {
-    const response = await fetch(url);
-    if (!response.ok) return;
-    this.buffers.set(
-      id,
-      await this.context.decodeAudioData(await response.arrayBuffer()),
-    );
+  async load(id: string, file: Promise<Blob>): Promise<void> {
+    const data = await (await file).arrayBuffer();
+    if (this.context.state === 'closed') return;
+    this.buffers.set(id, await this.context.decodeAudioData(data));
   }
 
   /** Returns false when the recording is not there: subtitles carry on alone. */
