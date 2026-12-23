@@ -547,8 +547,8 @@ export class Player {
     });
     if (set.kind === 'room') {
       if (before?.kind !== 'room') this.lightGoal.lamp = this.light.lamp = 1.14;
-      this.lightGoal.dawn = this.light.dawn = set.day ? 1 : 0;
-      if (set.day) this.lightGoal.lamp = this.light.lamp = 0;
+      this.lightGoal.dawn = this.light.dawn = set.day ? 0.24 : 0;
+      if (set.day) this.lightGoal.lamp = this.light.lamp = 0.95;
     } else {
       Object.assign(this.light, { lamp: 1, dawn: 0 });
       Object.assign(this.lightGoal, { lamp: 1, dawn: 0 });
