@@ -13,3 +13,7 @@
 | 9   | 22/12/2026 | Dépôt public ou privé                                                                                                 | Attend Ryad ; le scénario reste hors du dépôt d’ici là     |
 | 10  | 22/12/2026 | Portraits animés en temps réel comme base, prises vidéo pour les moments forts                                        | Proposée, à juger sur la scène laboratoire                 |
 | 11  | 22/12/2026 | Casting entièrement fictif ; des comédiens réels restent une option                                                   | Prise (Ryad)                                               |
+| 12  | 23/12/2026 | Un seul moteur de scène pour tout : route, exploration, audiences. Un lieu est une donnée                             | Prise, réversible                                          |
+| 13  | 23/12/2026 | Lieux en images photographiques avec relief, plutôt qu’en 3D temps réel. La route est calculée                        | Prise, réversible                                          |
+| 14  | 23/12/2026 | Prises vidéo détourées pour les réactions majeures, poses clés pour le reste                                          | Prise après essai                                          |
+| 15  | 23/12/2026 | Voix produites localement avec un modèle ouvert, à partir de descriptions : aucune personne réelle n’est imitée       | Provisoire, à juger à l’oreille par Ryad                   |

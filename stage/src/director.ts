@@ -2,9 +2,11 @@ import type {
   Beat,
   Context,
   Cue,
+  Live,
   Option,
   SceneDef,
   SceneState,
+  Snapshot,
   Spot,
 } from './types.ts';
 
@@ -22,11 +24,20 @@ export interface Host {
   chosen(option: Option): void;
   /** The player noticed something. */
   noticed(spot: Spot): void;
+  /** A chapter starts: the moment to save. */
+  checkpoint?(chapter: string, snapshot: Snapshot): void;
   ended(): void;
 }
 
+const live = <T>(value: Live<T>, context: Context): T =>
+  typeof value === 'function'
+    ? (value as (context: Context) => T)(context)
+    : value;
+
 /** Silence held right after a choice, before anyone reacts. */
 export const HOLD_AFTER_CHOICE = 0.9;
+/** The same, for moving around rather than deciding. */
+export const HOLD_AFTER_MOVE = 0.12;
 /** How long one must look at something to notice it. */
 export const NOTICE_AFTER = 1.1;
 
@@ -37,6 +48,8 @@ export class Director {
   private queue: Cue[] = [];
   private busy = 0;
   private speaking = 0;
+  /** Only words and pauses can be skipped, never a movement. */
+  private skippable = true;
   private options: readonly Option[] | undefined;
   private waited = 0;
   private nudge = 0;
@@ -45,18 +58,31 @@ export class Director {
   private spot: { id: string; time: number } | undefined;
   private readonly seen = new Set<string>();
   private readonly known = new Set<string>();
+  private readonly marks = new Set<string>();
   private readonly choices: string[] = [];
+  private steps: readonly {
+    readonly after: number;
+    readonly cues: readonly Cue[];
+  }[] = [];
   private lookingAway = false;
   private finished = false;
 
-  constructor(scene: SceneDef, host: Host) {
+  constructor(scene: SceneDef, host: Host, from?: Snapshot) {
     this.scene = scene;
     this.host = host;
-    this.enter(scene.start);
+    for (const fact of from?.known ?? []) this.known.add(fact);
+    for (const mark of from?.marks ?? []) this.marks.add(mark);
+    for (const spot of from?.seen ?? []) this.seen.add(spot);
+    this.choices.push(...(from?.choices ?? []));
+    this.enter(from?.beat ?? scene.start);
   }
 
   get context(): Context {
-    return { known: this.known, choices: this.choices };
+    return {
+      known: this.known,
+      marks: this.marks,
+      choices: this.choices,
+    };
   }
 
   get state(): SceneState {
@@ -73,7 +99,15 @@ export class Director {
     const beat = this.scene.beats[id];
     if (!beat) throw new Error(`${this.scene.id}: unknown beat "${id}"`);
     this.beat = beat;
-    this.queue = [...beat.cues];
+    if (beat.save)
+      this.host.checkpoint?.(beat.save, {
+        beat: id,
+        known: [...this.known],
+        marks: [...this.marks],
+        choices: [...this.choices],
+        seen: [...this.seen],
+      });
+    this.queue = [...live(beat.cues, this.context)];
     this.busy = 0;
     this.options = undefined;
   }
@@ -92,6 +126,7 @@ export class Director {
     }
     if (cue.do === 'wait') return cue.s;
     if (cue.do === 'learn') this.known.add(cue.fact);
+    if (cue.do === 'mark') this.marks.add(cue.id);
     this.host.perform(cue);
     if (cue.do === 'say') {
       const length = this.host.lineLength(cue.line);
@@ -100,6 +135,7 @@ export class Director {
     }
     if (cue.do === 'caption') return cue.s;
     if (cue.do === 'custom') return cue.s ?? 0;
+    if (cue.do === 'set') return cue.s ?? (cue.how === 'cut' ? 0 : 0.9);
     return 0;
   }
 
@@ -131,7 +167,10 @@ export class Director {
   choose(id: string): boolean {
     const option = this.options?.find((item) => item.id === id);
     if (!option || this.pending) return false;
-    this.pending = { option, left: HOLD_AFTER_CHOICE };
+    this.pending = {
+      option,
+      left: option.quick ? HOLD_AFTER_MOVE : HOLD_AFTER_CHOICE,
+    };
     this.options = undefined;
     this.side = [];
     this.choices.push(option.id);
@@ -142,7 +181,7 @@ export class Director {
 
   /** Skip the rest of the current line. Never skips a decision. */
   advance(): void {
-    if (this.options || this.pending) return;
+    if (this.options || this.pending || !this.skippable) return;
     this.busy = 0;
     this.speaking = 0;
   }
@@ -170,8 +209,7 @@ export class Director {
 
     if (this.options) {
       this.waited += dt;
-      const steps = this.beat.decide?.meanwhile ?? [];
-      const step = steps[this.nudge];
+      const step = this.steps[this.nudge];
       if (step && this.waited >= step.after) {
         this.nudge++;
         this.side.push({ cues: [...step.cues], busy: 0 });
@@ -183,6 +221,7 @@ export class Director {
     while (this.busy <= 0) {
       const cue = this.queue.shift();
       if (cue) {
+        this.skippable = ['say', 'caption', 'wait'].includes(cue.do);
         this.busy = this.run(cue);
         if (this.busy > 0) return;
         continue;
@@ -190,6 +229,7 @@ export class Director {
       if (this.beat.decide) {
         this.waited = 0;
         this.nudge = 0;
+        this.steps = live(this.beat.decide.meanwhile ?? [], this.context);
         this.options = this.beat.decide.options(this.context);
         if (this.options.length === 0)
           throw new Error(`${this.scene.id}: nothing to choose`);
@@ -197,7 +237,7 @@ export class Director {
         return;
       }
       if (this.beat.next) {
-        this.enter(this.beat.next);
+        this.enter(live(this.beat.next, this.context));
         continue;
       }
       this.finished = true;
@@ -206,58 +246,3 @@ export class Director {
     }
   }
 }
-
-/** Broken links, unreachable beats and lines nobody wrote, before anyone plays. */
-export const checkScene = (
-  scene: SceneDef,
-  lines: ReadonlySet<string>,
-): readonly string[] => {
-  const errors: string[] = [];
-  const reached = new Set<string>();
-  const cueLines = (cues: readonly Cue[]): string[] =>
-    cues.flatMap((cue) =>
-      cue.do === 'say' || cue.do === 'caption'
-        ? [cue.line]
-        : cue.do === 'take'
-          ? cueLines(cue.else)
-          : [],
-    );
-  const needLines = (where: string, wanted: readonly string[]) => {
-    for (const line of wanted)
-      if (!lines.has(line)) errors.push(`${where}: missing line "${line}"`);
-  };
-  const everything = new Set(
-    scene.spots.flatMap((spot) => (spot.fact ? [spot.fact] : [])),
-  );
-  for (const beat of Object.values(scene.beats))
-    for (const cue of beat.cues)
-      if (cue.do === 'learn') everything.add(cue.fact);
-
-  const visit = (id: string): void => {
-    if (reached.has(id)) return;
-    const beat = scene.beats[id];
-    if (!beat) {
-      errors.push(`unknown beat "${id}"`);
-      return;
-    }
-    reached.add(id);
-    needLines(id, cueLines(beat.cues));
-    if (beat.next) visit(beat.next);
-    if (!beat.decide) return;
-    for (const step of beat.decide.meanwhile ?? [])
-      needLines(id, cueLines(step.cues));
-    for (const option of beat.decide.options({
-      known: everything,
-      choices: [],
-    })) {
-      needLines(id, [option.line]);
-      visit(option.to);
-    }
-  };
-  visit(scene.start);
-  for (const id of Object.keys(scene.beats))
-    if (!reached.has(id)) errors.push(`${id}: unreachable`);
-  for (const spot of scene.spots)
-    needLines(spot.id, [spot.line, ...cueLines(spot.cues ?? [])]);
-  return errors;
-};

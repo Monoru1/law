@@ -1,13 +1,15 @@
 import type { Pose } from '../../stage/src/index.ts';
-import type { Placement, Production, Rig } from './production.ts';
+import type { Library, Picture } from './library.ts';
+import type { PersonDef, Placement, SetDef } from './production.ts';
 import {
-  backdropFragment,
   dustFragment,
   dustVertex,
   finishFragment,
   personFragment,
   personVertex,
+  plateFragment,
   quadVertex,
+  roadFragment,
 } from './shaders.ts';
 
 export interface View {
@@ -27,11 +29,36 @@ export interface Light {
 
 export interface Shown {
   readonly placement: Placement;
+  readonly person: PersonDef;
   readonly pose: Pose;
-  readonly image: string;
-  readonly rig: Rig;
+  /** Tile painted over the eyes or the whole face. */
+  readonly face?: string;
   readonly show: number;
   readonly clip?: { readonly video: HTMLVideoElement; readonly mix: number };
+}
+
+/** What is seen of the road. Lengths in metres. */
+export interface Drive {
+  readonly distance: number;
+  readonly speed: number;
+  /** How far ahead the man stands. Negative: nobody. */
+  readonly man: number;
+  readonly manImage: string;
+  /** Seconds since the wipers last started. */
+  readonly wipe: number;
+  /** How far behind the man is. 0: nothing in the mirror. */
+  readonly behind: number;
+  readonly brake: number;
+}
+
+export interface Frame {
+  readonly set: SetDef;
+  /** Name of the picture, once overlays are painted. */
+  readonly image: string;
+  readonly film?: HTMLVideoElement;
+  /** Previous picture, while the new one appears over it. */
+  readonly from?: { readonly image: string; readonly mix: number };
+  readonly drive?: Drive;
 }
 
 const IMAGE = [1086, 1448] as const;
@@ -82,12 +109,21 @@ class Program {
 
 export class Renderer {
   private readonly canvas: HTMLCanvasElement;
-  private readonly production: Production;
-  private readonly images: ReadonlyMap<string, ImageBitmap | HTMLImageElement>;
+  private readonly library: Library;
+  private readonly budget: number;
   private gl!: WebGL2RenderingContext;
-  private programs!: Record<'backdrop' | 'person' | 'dust' | 'finish', Program>;
-  private textures = new Map<string, WebGLTexture>();
+  private programs!: Record<
+    'plate' | 'road' | 'person' | 'dust' | 'finish',
+    Program
+  >;
+  private textures = new Map<
+    string,
+    { texture: WebGLTexture; source: Picture; weight: number; used: number }
+  >();
   private clip!: WebGLTexture;
+  private film!: WebGLTexture;
+  private blank!: WebGLTexture;
+  private frames = 0;
   private quad!: WebGLBuffer;
   private dust!: WebGLBuffer;
   private readonly particles = 90;
@@ -96,12 +132,13 @@ export class Renderer {
 
   constructor(
     canvas: HTMLCanvasElement,
-    production: Production,
-    images: ReadonlyMap<string, ImageBitmap | HTMLImageElement>,
+    library: Library,
+    /** Graphics memory for pictures, in megabytes. */
+    budget = 260,
   ) {
     this.canvas = canvas;
-    this.production = production;
-    this.images = images;
+    this.library = library;
+    this.budget = budget;
     this.setUp();
     canvas.addEventListener('webglcontextlost', (event) =>
       event.preventDefault(),
@@ -117,7 +154,8 @@ export class Renderer {
     if (!gl) throw new Error('WebGL 2 is not available');
     this.gl = gl;
     this.programs = {
-      backdrop: new Program(gl, quadVertex, backdropFragment),
+      plate: new Program(gl, quadVertex, plateFragment),
+      road: new Program(gl, quadVertex, roadFragment),
       person: new Program(gl, personVertex, personFragment),
       dust: new Program(gl, dustVertex, dustFragment),
       finish: new Program(gl, quadVertex, finishFragment),
@@ -139,37 +177,84 @@ export class Renderer {
     gl.enableVertexAttribArray(0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     this.textures = new Map();
-    for (const [name, image] of this.images) {
+    const small = () => {
       const texture = this.makeTexture();
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
         gl.RGBA,
+        1,
+        1,
+        0,
         gl.RGBA,
         gl.UNSIGNED_BYTE,
-        image,
+        new Uint8Array(4),
       );
-      gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(
-        gl.TEXTURE_2D,
-        gl.TEXTURE_MIN_FILTER,
-        gl.LINEAR_MIPMAP_LINEAR,
-      );
-      this.textures.set(name, texture);
+      return texture;
+    };
+    this.clip = small();
+    this.film = small();
+    this.blank = small();
+  }
+
+  /** Sends a picture to the graphics card, and lets go of the oldest ones. */
+  private texture(name: string | undefined): WebGLTexture {
+    const { gl } = this;
+    const source = name === undefined ? undefined : this.library.get(name);
+    if (name === undefined || !source) return this.blank;
+    const known = this.textures.get(name);
+    if (known?.source === source) {
+      known.used = this.frames;
+      return known.texture;
     }
-    this.clip = this.makeTexture();
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texImage2D(
+    if (known) gl.deleteTexture(known.texture);
+    gl.activeTexture(gl.TEXTURE7);
+    const texture = this.makeTexture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(
       gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      1,
-      1,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      new Uint8Array(4),
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
     );
+    const weight = (source.width * source.height * 4 * 1.34) / 1e6;
+    this.textures.set(name, { texture, source, weight, used: this.frames });
+    let total = [...this.textures.values()].reduce(
+      (sum, t) => sum + t.weight,
+      0,
+    );
+    for (const [other, item] of [...this.textures].sort(
+      (a, b) => a[1].used - b[1].used,
+    )) {
+      if (total <= this.budget || item.used >= this.frames - 2) break;
+      gl.deleteTexture(item.texture);
+      this.textures.delete(other);
+      total -= item.weight;
+    }
+    return texture;
+  }
+
+  /** Prepares a picture before it is needed, to avoid a hitch. */
+  warm(name: string): void {
+    if (!this.gl.isContextLost()) this.texture(name);
+  }
+
+  private bind(unit: number, texture: WebGLTexture): void {
+    this.gl.activeTexture(this.gl.TEXTURE0 + unit);
+    this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
+  }
+
+  private bindVideo(
+    unit: number,
+    texture: WebGLTexture,
+    video: HTMLVideoElement,
+  ): void {
+    const { gl } = this;
+    this.bind(unit, texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
   }
 
   private makeTexture(): WebGLTexture {
@@ -205,13 +290,16 @@ export class Renderer {
   }
 
   render(
+    frame: Frame,
     view: View,
     light: Light,
     people: readonly Shown[],
     time: number,
   ): void {
-    const { gl, canvas, production } = this;
+    const { gl, canvas } = this;
     if (gl.isContextLost()) return;
+    this.frames++;
+    const { set } = frame;
     const ratio = Math.min(devicePixelRatio || 1, 2) * this.quality;
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
     const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -221,71 +309,136 @@ export class Renderer {
     }
     gl.viewport(0, 0, width, height);
     gl.disable(gl.BLEND);
+    // A picture that is already lit only needs its own flicker.
+    const still = { ...light, swing: 0, dawn: 0 };
+    if (frame.drive) this.drawRoad(frame, frame.drive, view, time);
+    else
+      this.drawPlate(
+        frame,
+        view,
+        set.kind === 'room'
+          ? { ...light, dawn: 0, lamp: set.day ? 1 : light.lamp }
+          : still,
+        time,
+      );
 
-    const { backdrop, person, dust, finish } = this.programs;
-    this.begin(backdrop, view, light, time);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(
-      gl.TEXTURE_2D,
-      this.textures.get(production.backdrop.image)!,
-    );
-    backdrop.set(
-      'uSize',
-      production.backdrop.width,
-      production.backdrop.height,
-    );
-    backdrop.set('uTable', production.tableY);
-    backdrop.integer('uPanes', production.windows.length);
-    production.windows.forEach((pane, i) =>
-      backdrop.set(`uGlass[${i}]`, ...pane),
-    );
-    this.drawQuad();
-
+    const { person, dust, finish } = this.programs;
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.begin(person, view, light, time);
-    person.integer('uClip', 1);
-    const halfWidth = (view.height * width) / height / 2;
-    for (const item of people) {
-      const { placement } = item;
-      const reach = (IMAGE[0] * placement.scale) / 2 + 60;
-      if (item.show <= 0 || Math.abs(placement.x - view.x) > halfWidth + reach)
-        continue;
-      this.drawPerson(person, item);
+    if (people.length > 0) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.begin(person, view, light, time);
+      person.integer('uTex', 0);
+      person.integer('uClip', 1);
+      person.integer('uTiles', 2);
+      const halfWidth = (view.height * width) / height / 2;
+      for (const item of people) {
+        const { placement } = item;
+        const reach = (IMAGE[0] * placement.scale) / 2 + 60;
+        if (
+          item.show <= 0 ||
+          Math.abs(placement.x - view.x) > halfWidth + reach
+        )
+          continue;
+        this.drawPerson(person, item);
+      }
     }
-
-    gl.blendFunc(gl.ONE, gl.ONE);
-    this.begin(dust, view, light, time);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.dust);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.drawArrays(gl.POINTS, 0, this.particles);
-
+    if (set.kind === 'room' && this.quality > 0.6) {
+      gl.blendFunc(gl.ONE, gl.ONE);
+      this.begin(dust, view, light, time);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dust);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.POINTS, 0, this.particles);
+    }
     gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
     this.begin(finish, view, light, time);
     finish.set('uFade', light.fade);
     finish.set('uGrain', 0.05);
+    finish.set('uEdge', set.kind === 'room' ? 1 : 0.55);
+    this.drawQuad();
+  }
+
+  private drawPlate(
+    frame: Frame,
+    view: View,
+    light: Light,
+    time: number,
+  ): void {
+    const { set } = frame;
+    const { plate } = this.programs;
+    const room = set.kind === 'room';
+    const image = this.texture(frame.image);
+    const from = this.texture(frame.from?.image ?? frame.image);
+    const depth = this.texture(set.depth);
+    this.begin(plate, view, light, time);
+    if (frame.film && frame.film.readyState >= 2)
+      this.bindVideo(0, this.film, frame.film);
+    else this.bind(0, image);
+    this.bind(1, from);
+    this.bind(2, depth);
+    plate.integer('uTex', 0);
+    plate.integer('uPrev', 1);
+    plate.integer('uDepth', 2);
+    plate.set('uMix', frame.from ? frame.from.mix : 1);
+    plate.set('uSize', set.width, set.height);
+    plate.set('uTable', set.tableY ?? 1e6);
+    plate.set('uRelief', set.depth && this.library.get(set.depth) ? 34 : 0);
+    plate.set('uDim', room ? 1 : 0);
+    plate.set('uSoft', 0);
+    plate.set('uRain', set.rain ?? 0);
+    plate.set('uMist', set.mist ?? 0);
+    plate.set('uWater', set.water ?? 0);
+    plate.set('uCrowd', ...(set.crowd ?? [0, 0, 0, 0]));
+    const panes = set.windows ?? [];
+    plate.integer('uPanes', panes.length);
+    panes.forEach((pane, i) => plate.set(`uGlass[${i}]`, ...pane));
+    for (let i = 0; i < 4; i++)
+      plate.set(`uGlow[${i}]`, ...(set.glows?.[i] ?? [0, 0, 0, 0]));
+    this.drawQuad();
+  }
+
+  private drawRoad(frame: Frame, drive: Drive, view: View, time: number): void {
+    const { road } = this.programs;
+    const car = this.texture(frame.image);
+    const man = this.texture(drive.manImage);
+    this.begin(road, view, { lamp: 1, swing: 0, dawn: 0, fade: 1 }, time);
+    this.bind(0, car);
+    this.bind(1, man);
+    road.integer('uTex', 0);
+    road.integer('uMan', 1);
+    road.set('uSize', frame.set.width, frame.set.height);
+    road.set('uDist', drive.distance);
+    road.set('uSpeed', drive.speed);
+    road.set('uManZ', drive.man);
+    road.set('uWipe', drive.wipe);
+    road.set('uRain', frame.set.rain ?? 1);
+    road.set('uBehind', drive.behind);
+    road.set('uBrake', drive.brake);
     this.drawQuad();
   }
 
   private drawPerson(
     program: Program,
-    { placement, pose, image, rig, show, clip }: Shown,
+    { placement, person, pose, face, show, clip }: Shown,
   ): void {
-    const { gl } = this;
+    const { rig, tiles } = person;
+    const image = this.texture(person.image);
+    const atlas = this.texture(tiles?.image);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.textures.get(image)!);
+    this.bind(0, image);
+    this.bind(2, atlas);
+    const painted = tiles && this.library.get(tiles.image) ? tiles : undefined;
+    program.set(
+      'uTileBox',
+      ...(painted
+        ? [painted.x, painted.y, painted.size, painted.names.length]
+        : [0, 0, 1, 1]),
+    );
+    const eyes = face && painted ? painted.names.indexOf(face) : -1;
+    const lips = painted ? painted.names.indexOf('open') : -1;
+    const open = Math.min(1, Math.max(0, (pose.jaw - 0.12) / 0.5));
+    program.set('uTile', eyes, 1, lips, open * open * (3 - 2 * open));
     if (clip && clip.mix > 0 && clip.video.readyState >= 2) {
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.clip);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        clip.video,
-      );
+      this.bindVideo(1, this.clip, clip.video);
       program.set('uClipMix', clip.mix);
     } else program.set('uClipMix', 0);
     program.set('uImage', IMAGE[0], IMAGE[1]);

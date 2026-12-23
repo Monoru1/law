@@ -28,9 +28,26 @@ Trois niveaux, du plus léger au plus lourd :
 2. **Pose clé** (`pose`) : une autre image de la même personne, échangée pendant un clignement.
 3. **Prise** (`take`) : une vidéo courte. Si elle n’est pas téléchargée, le jeu direct écrit dans `else` prend sa place. Personne n’attend un chargement.
 
-## Le décor
+Les poses clés d’un visage sont rangées côte à côte dans un atlas. Chaque case ne contient que la zone qui change (yeux, bouche ou visage entier) : le raccord ne se voit pas. Un acteur prend la case `front` quand il regarde le joueur, `open` quand sa voix monte. **Les lèvres s’ouvrent donc pour de vrai**, au rythme de la voix.
 
-Les personnages sont détourés et posés dans une seule pièce. La continuité ne dépend donc plus du fond de chaque portrait. Tourner la tête, c’est se déplacer le long de cette pièce ; ce qu’on ne regarde pas perd sa lumière et sa netteté.
+Les prises vidéo sont détourées (`tools/prepare_take.py`) : l’image à gauche, la découpe à droite, dans le même fichier. Elles se fondent dans n’importe quelle pièce, devant n’importe quelle foule.
+
+## Les lieux
+
+Un lieu (`SetDef`) est une donnée. Trois sortes :
+
+- `room` : une table, des gens assis. Tourner la tête, c’est se déplacer le long de la pièce ; ce qu’on ne regarde pas perd sa lumière et sa netteté.
+- `place` : une image avec son relief. Elle bouge avec la tête, il y pleut, la brume passe, les ampoules vacillent, les foules peintes respirent. Les choix sont posés sur les choses.
+- `road` : la route de nuit, calculée. Tant que le joueur réfléchit, les derniers mètres s’étirent sans jamais finir.
+
+`overlays` ajoute des éléments à une image selon la partie : le même endroit peut se remplir ou se vider. On change de lieu avec `{ do: 'set', id, how }`.
+
+## Une longue histoire
+
+- Un temps peut calculer ses indications, sa suite et ses choix à partir de ce qui s’est passé (`Live`).
+- `mark` retient un fait qui n’est pas une preuve ; `learn` retient une preuve.
+- `save: 'chapitre'` sauvegarde. On reprend exactement là, et revenir à un chapitre efface les suivants.
+- Les cinq lieux suivants se chargent pendant qu’on joue. Si l’un d’eux manque, le temps de l’histoire s’arrête au lieu de sauter.
 
 ## Commandes
 
@@ -45,10 +62,10 @@ Regarder un détail un peu plus d’une seconde le fait remarquer. Un détail pe
 
 ## Ajouter une scène
 
-1. Un portrait par personnage : 1086 × 1448, même caméra, même bord de table.
-2. `python tools/prepare_character.py portrait.png private/<scène>/assets nom`, puis placer les mains dans le fichier produit.
-3. Écrire `production.ts` : répliques, placements, temps, choix.
-4. `checkScene()` signale les répliques manquantes et les temps inaccessibles.
+1. Un portrait par personnage : 1086 × 1448, même caméra, même bord de table. `tools/prepare_character.py`, puis `tools/prepare_poses.py` pour ses poses.
+2. Une image par lieu : `tools/prepare_place.py`.
+3. Écrire `production.ts` : distribution, lieux, répliques, temps, choix.
+4. `pnpm check:scene private/<scène>` joue des milliers de parties sans écran. Il signale les répliques et les lieux absents, les temps que personne n’atteint, les histoires sans fin, les sauvegardes incomplètes.
 5. `pnpm build:scene private/<scène>`.
 
 Ni `stage/` ni `web/` ne changent.
@@ -68,15 +85,15 @@ Estimation pour **une personne, une scène** : une attente et trois réactions, 
 | Poids                          | 0,15 à 0,25 Mo par image       | Quelques Mo par prise                                    | Variable                                                  |
 | Ajouter une langue             | Rien à refaire                 | Tout refaire dès que l’on voit les lèvres                | Resynchroniser                                            |
 
-**Ce qui est mesuré :** le portrait vivant, dans la scène laboratoire. **Ce qui ne l’est pas :** la vidéo et la 3D, faute de ressources. Le lecteur de prises fonctionne (essayé avec une vidéo factice).
+**Essayé le 23 décembre 2026.** Quatre prises MAGI-2 en 1080p, 10 crédits les 4 secondes. L’identité tient, le jeu est juste, le raccord avec le portrait passe. La 3D n’a pas été essayée.
 
-**Recommandation provisoire.** Portrait vivant partout, poses clés pour les changements d’expression, une à trois prises vidéo par chapitre pour les gestes que la photo ne sait pas faire. 3D pour les objets et les lieux où l’on marche, pas pour les visages.
+**Retenu.** Portrait vivant partout, poses clés pour le regard et la parole, une à trois prises par chapitre pour les moments où tout le corps répond.
 
 **Ce qui trancherait :** la même réaction, jouée en portrait vivant puis en vidéo, montrée à cinq personnes sans dire laquelle est laquelle.
 
 ## Limites connues
 
-- Pas de rotation franche de la tête : quelques degrés, au-delà la photo se trahit.
-- Un regard baissé sur la photo ne peut pas devenir un vrai regard levé : il faut une pose clé.
-- La bouche s’ouvre, mais ne forme pas les sons.
-- Les performances n’ont été vérifiées que sur un processeur sans carte graphique. La définition baisse d’elle-même si l’affichage ralentit. À mesurer sur un vrai téléphone.
+- Pas de rotation franche de la tête hors des prises filmées.
+- La bouche s’ouvre et se ferme avec la voix, mais ne forme pas chaque son.
+- Les performances n’ont été vérifiées que sur un processeur sans carte graphique. La définition baisse d’elle-même si l’affichage ralentit, et un mode allégé existe. À mesurer sur un vrai ordinateur et un vrai téléphone.
+- La manette n’a jamais été essayée avec un appareil réel.

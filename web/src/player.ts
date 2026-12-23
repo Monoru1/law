@@ -4,13 +4,14 @@ import {
   type Cue,
   type Option,
   type Pose,
+  type Snapshot,
   type Spot,
 } from '../../stage/src/index.ts';
 import { RoomSound } from './audio.ts';
-import type { Placement, Production, Rig } from './production.ts';
+import { Road } from './drive.ts';
+import type { Library } from './library.ts';
+import type { Placement, Production, SetDef } from './production.ts';
 import { Renderer, type Light, type Shown, type View } from './renderer.ts';
-
-type Look = { readonly image: string; readonly rig: Rig };
 
 export type Language = 'fr' | 'en';
 
@@ -18,9 +19,43 @@ export interface Settings {
   language: Language;
   voices: boolean;
   calmCamera: boolean;
-  largeText: boolean;
+  /** 0 normal, 1 large, 2 very large. */
+  textSize: number;
+  /** Dark band behind the words. */
+  textBand: boolean;
+  names: boolean;
+  /** Half-size pictures, no filmed reactions, fewer effects. */
+  light: boolean;
+  /** 0.5 to 1: share of the screen resolution. */
+  sharpness: number;
   volume: number;
+  voiceVolume: number;
+  musicVolume: number;
 }
+
+export interface Save {
+  readonly chapter: string;
+  readonly at: Snapshot;
+  /** What the production asked to remember. */
+  readonly data: unknown;
+}
+
+export interface Callbacks {
+  ended(): void;
+  save?(save: Save): void;
+}
+
+/** Every picture a set needs on screen. */
+export const picturesOf = (production: Production, set: SetDef): string[] => [
+  set.image,
+  ...(set.overlays?.() ?? []).map((overlay) => overlay.image),
+  ...(set.depth ? [set.depth] : []),
+  ...(set.passer ? [set.passer] : []),
+  ...(set.people ?? []).flatMap(({ person }) => {
+    const { image, tiles } = production.cast[person]!;
+    return tiles ? [image, tiles.image] : [image];
+  }),
+];
 
 const ease = (from: number, to: number, rate: number, dt: number): number =>
   from + (to - from) * (1 - Math.exp(-rate * dt));
@@ -42,32 +77,6 @@ const element = <K extends keyof HTMLElementTagNameMap>(
   return node;
 };
 
-export const loadImages = async (
-  production: Production,
-  progress: (done: number, all: number) => void,
-): Promise<Map<string, HTMLImageElement>> => {
-  const names = [
-    ...new Set([
-      production.backdrop.image,
-      ...production.people.flatMap((p) => [
-        p.image,
-        ...Object.values(p.poses ?? {}).map((pose) => pose.image),
-      ]),
-    ]),
-  ];
-  const images = new Map<string, HTMLImageElement>();
-  await Promise.all(
-    names.map(async (name) => {
-      const image = new Image();
-      image.src = production.base + name;
-      await image.decode();
-      images.set(name, image);
-      progress(images.size, names.length);
-    }),
-  );
-  return images;
-};
-
 /** Runs one production: input, sound, pictures and words around a Director. */
 export class Player {
   readonly root: HTMLElement;
@@ -75,21 +84,37 @@ export class Player {
   private readonly settings: Settings;
   private readonly renderer: Renderer;
   private readonly sound: RoomSound;
-  private readonly people: {
+  private readonly library: Library;
+  private readonly actors = new Map<string, Actor>();
+  private people: {
     placement: Placement;
     actor: Actor;
     show: number;
     goal: number;
-    look: Look;
-    next?: Look;
-  }[];
+  }[] = [];
+  /** Key pose asked by the scene. Wins over where the eyes look. */
+  private readonly faces = new Map<string, string>();
+  private readonly shownFaces = new Map<string, string | undefined>();
+  private set!: SetDef;
+  private setId = '';
+  private image = '';
+  private next:
+    | { id: string; how: 'fade' | 'dissolve' | 'cut'; ready: boolean }
+    | undefined;
+  private from: { image: string; mix: number } | undefined;
+  /** 0 closed, 1 open: hides changes of place. */
+  private curtain = 0;
+  private readonly road = new Road();
   private readonly director: Director;
   private readonly view: View;
   private readonly light: Light = { lamp: 0, swing: 0, dawn: 0, fade: 0 };
   private readonly lightGoal: Light = { lamp: 0, swing: 0, dawn: 0, fade: 1 };
   private swingAge = 99;
   private flicker = 0;
-  private suggested = { x: 0, zoom: 1 };
+  private suggested: { x: number; y?: number; zoom: number } = {
+    x: 0,
+    zoom: 1,
+  };
   private turned = 0;
   private near = false;
   private pointer: { x: number; y: number; kind: string } | undefined;
@@ -119,39 +144,29 @@ export class Player {
     | 'choices'
     | 'rule'
     | 'page'
+    | 'marks'
     | 'ring'
     | 'live',
     HTMLElement
   >;
-  private readonly onEnd: () => void;
+  private readonly callbacks: Callbacks;
 
   constructor(
     root: HTMLElement,
     canvas: HTMLCanvasElement,
     production: Production,
-    images: ReadonlyMap<string, HTMLImageElement>,
+    library: Library,
     settings: Settings,
-    onEnd: () => void,
+    callbacks: Callbacks,
+    from?: Snapshot,
   ) {
     this.root = root;
     this.production = production;
     this.settings = settings;
-    this.onEnd = onEnd;
-    this.renderer = new Renderer(canvas, production, images);
-    const spots = Object.fromEntries(
-      Object.entries(production.stations).map(([id, x]) => [
-        id,
-        { x: x / 1180, z: 1.6 },
-      ]),
-    );
-    this.sound = new RoomSound(spots);
-    this.people = production.people.map((placement) => ({
-      placement,
-      actor: new Actor(placement.actor, { mood: placement.mood }),
-      show: 1,
-      goal: 1,
-      look: placement,
-    }));
+    this.callbacks = callbacks;
+    this.library = library;
+    this.renderer = new Renderer(canvas, library, settings.light ? 110 : 260);
+    this.sound = new RoomSound();
     this.view = { x: 0, y: 700, height: 1270, sway: [0, 0] };
     const make = (name: string) => {
       const node = element('div', name);
@@ -163,6 +178,7 @@ export class Player {
       note: make('note'),
       caption: make('caption'),
       page: make('page'),
+      marks: make('marks'),
       choices: make('choices'),
       rule: make('rule'),
       ring: make('ring'),
@@ -179,34 +195,46 @@ export class Player {
     ] as const)
       this.ui[name].setAttribute('aria-hidden', 'true');
     this.ui.choices.setAttribute('role', 'group');
-    this.director = new Director(production.scene, {
-      lineLength: (line) => this.lineLength(line),
-      clipLength: (clip) => this.readyClip(clip)?.duration,
-      perform: (cue) => this.perform(cue),
-      offer: (options) => this.offer(options),
-      chosen: (option) => production.onChoice?.(option.id),
-      noticed: (spot) => this.noticed(spot),
-      ended: () => this.finish(),
-    });
+    this.ui.marks.setAttribute('role', 'group');
+    this.director = new Director(
+      production.scene,
+      {
+        lineLength: (line) => this.lineLength(line),
+        clipLength: (clip) => this.readyClip(clip)?.duration,
+        perform: (cue) => this.perform(cue),
+        offer: (options) => this.offer(options),
+        chosen: (option) => production.onChoice?.(option.id),
+        noticed: (spot) => this.noticed(spot),
+        checkpoint: (chapter, at) =>
+          callbacks.save?.({ chapter, at, data: production.remember?.() }),
+        ended: () => this.finish(),
+      },
+      from,
+    );
     this.listen();
   }
 
   async start(): Promise<void> {
     await this.sound.start();
-    this.sound.setVolume(this.settings.volume);
-    this.sound.mood('night');
+    this.apply();
     for (const id of Object.keys(this.production.voices))
       void this.sound
-        .load(id, `${this.production.base}voice/${id}.mp3`)
+        .load(id, `${this.production.base}voix/${id}.mp3`)
         .catch(() => undefined);
     for (const [id, clip] of Object.entries(this.production.clips ?? {})) {
+      if (this.settings.light) break;
       const video = document.createElement('video');
-      Object.assign(video, {
-        muted: true,
-        playsInline: true,
-        preload: 'auto',
-        src: this.production.base + clip.file,
-      });
+      const file = this.production.base + clip.file;
+      Object.assign(video, { muted: true, playsInline: true, preload: 'auto' });
+      // Kept in memory: replays start at once, even from a plain server.
+      video.onerror = () => {
+        video.onerror = null;
+        video.src = file;
+      };
+      void fetch(file)
+        .then((response) => response.blob())
+        .then((blob) => (video.src = URL.createObjectURL(blob)))
+        .catch(() => (video.src = file));
       this.clips.set(id, video);
     }
     this.last = performance.now();
@@ -215,8 +243,12 @@ export class Player {
 
   stop(): void {
     cancelAnimationFrame(this.handle);
+    for (const video of this.clips.values()) {
+      video.pause();
+      if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
+    }
     this.abort.abort();
-    void this.sound.context.close();
+    this.sound.close();
     this.root.replaceChildren();
   }
 
@@ -236,16 +268,31 @@ export class Player {
   }
 
   apply(): void {
-    this.sound.setVolume(this.settings.volume);
-    this.root.classList.toggle('large', this.settings.largeText);
+    const { settings, root } = this;
+    this.sound.setVolumes(
+      settings.volume,
+      settings.voiceVolume,
+      settings.musicVolume,
+    );
+    this.renderer.quality = Math.min(
+      settings.sharpness,
+      settings.light ? 0.6 : 1,
+    );
+    root.dataset.text = String(settings.textSize);
+    root.classList.toggle('band', settings.textBand);
     if (this.options.length > 0) this.offer(this.options);
   }
 
   // ---- Words ----
 
   private text(line: string): string {
+    const { language } = this.settings;
+    const words = this.production.lines[line];
     return typeset(
-      this.production.lines[line]?.[this.settings.language] ?? line,
+      (words?.[language] || words?.fr || line).replace(
+        /\{(\w+)\}/g,
+        (_, key: string) => this.production.fill?.(key, language) ?? '',
+      ),
     );
   }
 
@@ -260,7 +307,7 @@ export class Player {
   private say(who: string, line: string): void {
     const { voices, language } = this.settings;
     const voice = this.production.voices[line];
-    const place = who in this.production.stations ? who : 'front';
+    const place = this.sound.has(who) ? who : 'front';
     const heard = voices && voice && this.sound.say(line, place);
     this.speech = {
       who,
@@ -269,7 +316,9 @@ export class Player {
       time: 0,
       until: this.lineLength(line),
     };
-    const name = this.production.names[who];
+    const name = this.settings.names ? this.production.names[who] : undefined;
+    // The player's own thoughts have no name and no voice.
+    this.ui.subtitle.classList.toggle('inner', !this.production.names[who]);
     this.ui.subtitle.replaceChildren();
     if (name) {
       const label = element('b', '');
@@ -279,7 +328,7 @@ export class Player {
     this.ui.subtitle.append(this.text(line));
     this.ui.subtitle.lang = language;
     this.ui.subtitle.classList.add('on');
-    this.ui.live.textContent = `${name ?? ''} : ${this.text(line)}`;
+    this.ui.live.textContent = `${name ? `${name} : ` : ''}${this.text(line)}`;
   }
 
   private show(node: HTMLElement, text: string): void {
@@ -296,7 +345,7 @@ export class Player {
   }
 
   private offer(options: readonly Option[]): void {
-    const { choices, rule } = this.ui;
+    const { choices, marks, rule } = this.ui;
     const before = new Set(this.options.map((option) => option.id));
     const focused =
       document.activeElement instanceof HTMLElement
@@ -305,30 +354,45 @@ export class Player {
     this.options = options;
     if (options.length === 0) {
       choices.classList.remove('on');
+      marks.classList.remove('on');
       rule.classList.remove('on');
       return;
     }
-    choices.replaceChildren(
-      ...options.map((option, i) => {
-        const button = element('button', '');
-        button.type = 'button';
-        button.dataset.id = option.id;
-        button.textContent = this.text(option.line);
-        button.style.setProperty(
-          '--i',
-          before.has(option.id) ? '-9' : String(i),
-        );
-        button.onclick = () => this.choose(option.id);
-        return button;
-      }),
-    );
-    choices.classList.add('on');
-    choices.lang = this.settings.language;
+    const button = (option: Option, i: number) => {
+      const node = element('button', '');
+      node.type = 'button';
+      node.dataset.id = option.id;
+      const label = element('span', '');
+      label.textContent = this.text(option.line);
+      node.append(label);
+      node.style.setProperty('--i', before.has(option.id) ? '-9' : String(i));
+      node.onclick = () => this.choose(option.id);
+      // Reaching something with the keyboard turns the head towards it.
+      node.onfocus = () => {
+        const at = option.at && this.set.places?.[option.at];
+        if (at && node.matches(':focus-visible')) {
+          this.pointer = undefined;
+          this.turned = at.x - this.suggested.x;
+        }
+      };
+      return node;
+    };
+    const placed = (option: Option) =>
+      option.at !== undefined && this.set.places?.[option.at] !== undefined;
+    const inside = options.filter(placed);
+    const below = options.filter((option) => !placed(option));
+    marks.replaceChildren(...inside.map(button));
+    choices.replaceChildren(...below.map(button));
+    marks.classList.toggle('on', inside.length > 0);
+    choices.classList.toggle('on', below.length > 0);
+    choices.lang = marks.lang = this.settings.language;
     if (focused)
-      choices
+      this.root
         .querySelector<HTMLElement>(`[data-id="${CSS.escape(focused)}"]`)
         ?.focus();
+    const deciding = options.some((option) => !option.quick);
     if (
+      deciding &&
       this.production.lines.rule &&
       before.size === 0 &&
       !this.root.dataset.told
@@ -337,29 +401,215 @@ export class Player {
       rule.textContent = this.text('rule');
       rule.classList.add('on');
     }
-    this.sound.mood('quiet');
+    if (deciding) this.sound.hold(true);
+    this.placeMarks();
+  }
+
+  /** Handwriting follows the notebook when the head moves. */
+  private placePage(): void {
+    const { page } = this.set;
+    const node = this.ui.page;
+    node.classList.toggle('paper', page !== undefined);
+    if (!page) {
+      node.style.cssText = '';
+      return;
+    }
+    const { view, root } = this;
+    const scale = root.clientHeight / view.height;
+    const x = (page[0] - view.x) * scale + root.clientWidth / 2;
+    const y = (page[1] - view.y) * scale + root.clientHeight / 2;
+    node.style.width = `${((page[2] - page[0]) * scale).toFixed(1)}px`;
+    node.style.fontSize = `${((page[3] - page[1]) * scale * 0.068).toFixed(1)}px`;
+    node.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+
+  /** Keeps the words on the things they name. */
+  private placeMarks(): void {
+    if (!this.ui.marks.classList.contains('on')) return;
+    const { view, root } = this;
+    const { clientWidth: width, clientHeight: height } = root;
+    for (const node of this.ui.marks.children) {
+      const option = this.options.find(
+        (item) => item.id === (node as HTMLElement).dataset.id,
+      );
+      const at = option?.at && this.set.places?.[option.at];
+      if (!at) continue;
+      const scale = height / view.height;
+      const x = (at.x - view.x) * scale + width / 2;
+      const y = (at.y - view.y) * scale + height / 2;
+      (node as HTMLElement).style.translate =
+        `${x.toFixed(1)}px ${clamp(y, 40, height - 60).toFixed(1)}px`;
+    }
   }
 
   private choose(id: string): void {
-    const buttons = [
-      ...this.ui.choices.querySelectorAll<HTMLElement>('button'),
-    ];
-    for (const button of buttons)
+    for (const button of this.buttons())
       button.classList.toggle('picked', button.dataset.id === id);
+    const at = this.options.find((option) => option.id === id)?.at;
     if (!this.director.choose(id)) return;
+    this.sound.hold(false);
+    const place = at && this.set.places?.[at];
+    // Lean towards what was picked while the picture changes.
+    if (place) this.suggested = { x: place.x, y: place.y, zoom: 1.25 };
     this.turned = 0;
     this.near = false;
     this.ui.note.classList.remove('on');
     this.noteTimer = 0;
   }
 
-  // ---- Cues ----
-
-  private person(id: string) {
-    const person = this.people.find((item) => item.actor.id === id);
-    if (!person) throw new Error(`Nobody called "${id}"`);
-    return person;
+  private buttons(): HTMLElement[] {
+    return [
+      ...this.ui.marks.querySelectorAll<HTMLElement>('button'),
+      ...this.ui.choices.querySelectorAll<HTMLElement>('button'),
+    ];
   }
+
+  // ---- Places ----
+
+  private actor(id: string): Actor {
+    let actor = this.actors.get(id);
+    if (!actor) {
+      const person = this.production.cast[id];
+      if (!person) throw new Error(`Nobody called "${id}"`);
+      actor = new Actor(person.actor);
+      this.actors.set(id, actor);
+    }
+    return actor;
+  }
+
+  /** Loads a set without showing it. */
+  private async prepare(id: string): Promise<void> {
+    const set = this.production.sets[id];
+    if (!set) throw new Error(`Unknown place "${id}"`);
+    await Promise.all(
+      picturesOf(this.production, set).map((name) => this.library.load(name)),
+    );
+  }
+
+  private goTo(id: string, how: 'fade' | 'dissolve' | 'cut'): void {
+    const next = { id, how, ready: false };
+    this.next = next;
+    const go = () =>
+      void this.prepare(id).then(
+        () => (next.ready = true),
+        // Keep trying: the connection may come back.
+        () => setTimeout(go, 1500),
+      );
+    go();
+  }
+
+  /** Paints overlays once, so that the renderer sees a single picture. */
+  private compose(id: string, set: SetDef): string {
+    const overlays = set.overlays?.() ?? [];
+    if (overlays.length === 0) return set.image;
+    const name = `${id}:${overlays.map((item) => item.image).join('+')}`;
+    if (this.library.get(name)) return name;
+    const base = this.library.get(set.image)!;
+    const canvas = document.createElement('canvas');
+    canvas.width = base.width;
+    canvas.height = base.height;
+    const c = canvas.getContext('2d')!;
+    c.drawImage(base, 0, 0);
+    for (const { image, box } of overlays)
+      c.drawImage(
+        this.library.get(image)!,
+        box[0] * base.width,
+        box[1] * base.height,
+        box[2] * base.width,
+        box[3] * base.height,
+      );
+    this.library.put(name, canvas);
+    return name;
+  }
+
+  private arrive(id: string, how: 'fade' | 'dissolve' | 'cut'): void {
+    const set = this.production.sets[id]!;
+    const before = this.set;
+    const image = this.compose(id, set);
+    const same = before?.kind === set.kind && before.width === set.width;
+    this.from =
+      how === 'dissolve' && same ? { image: this.image, mix: 0 } : undefined;
+    this.image = image;
+    this.set = set;
+    this.setId = id;
+    this.near = false;
+    this.people = (set.people ?? []).map((placement) => {
+      const actor = this.actor(placement.person);
+      const was = this.people.find((p) => p.actor === actor);
+      // Whoever stays on screen keeps their state of mind.
+      if (!was) actor.setMood(placement.mood);
+      return { placement, actor, show: 1, goal: 1 };
+    });
+    if (set.kind === 'room') {
+      if (before?.kind !== 'room') this.lightGoal.lamp = this.light.lamp = 1.14;
+      this.lightGoal.dawn = this.light.dawn = set.day ? 1 : 0;
+      if (set.day) this.lightGoal.lamp = this.light.lamp = 0;
+    } else {
+      Object.assign(this.light, { lamp: 1, dawn: 0 });
+      Object.assign(this.lightGoal, { lamp: 1, dawn: 0 });
+    }
+    if (!this.from) {
+      this.suggested = {
+        x: set.view?.x ?? 0,
+        ...(set.view?.y === undefined ? {} : { y: set.view.y }),
+        zoom: 1,
+      };
+      this.turned = 0;
+      this.view.x = this.suggested.x;
+      this.view.y = this.frameY();
+      this.view.height = this.frameHeight() * (set.kind === 'room' ? 1 : 0.965);
+    }
+    this.sound.place(set.ambience, set.stations ?? {});
+    this.ui.page.classList.remove('on');
+    // The next places of the story download while this one is played.
+    const order = Object.keys(this.production.sets);
+    const ahead = order.slice(order.indexOf(id) + 1, order.indexOf(id) + 6);
+    void (async () => {
+      for (const later of ahead) await this.prepare(later).catch(() => null);
+    })();
+  }
+
+  private frameHeight(): number {
+    const { set, root } = this;
+    const aspect = root.clientWidth / Math.max(1, root.clientHeight);
+    if (set.view?.height) return set.view.height;
+    if (set.kind === 'room') return Math.max(1270, 640 / aspect);
+    return Math.min(set.height * 0.93, (set.width * 0.93) / aspect);
+  }
+
+  private frameY(): number {
+    return (
+      this.set.view?.y ?? (this.set.kind === 'room' ? 700 : this.set.height / 2)
+    );
+  }
+
+  /** For tests: resolves once the next place is on screen. */
+  async ready(): Promise<void> {
+    while (this.next) {
+      await new Promise((done) => setTimeout(done, 20));
+      this.tick(1 / 30);
+    }
+  }
+
+  private changePlace(dt: number): void {
+    const { next } = this;
+    if (this.from) {
+      this.from.mix = Math.min(1, this.from.mix + dt / 1.8);
+      if (this.from.mix >= 1) this.from = undefined;
+    }
+    if (!next) {
+      this.curtain = Math.min(1, this.curtain + dt / 0.9);
+      return;
+    }
+    if (next.how !== 'dissolve' && next.how !== 'cut')
+      this.curtain = Math.max(0, this.curtain - dt / 0.5);
+    if (next.ready && (next.how !== 'fade' || this.curtain === 0)) {
+      this.next = undefined;
+      this.arrive(next.id, next.how);
+    }
+  }
+
+  // ---- Cues ----
 
   private readyClip(id: string): HTMLVideoElement | undefined {
     const video = this.clips.get(id);
@@ -370,16 +620,14 @@ export class Player {
     const { sound, lightGoal } = this;
     switch (cue.do) {
       case 'say':
-        this.sound.mood('talk');
         return this.say(cue.who, cue.line);
       case 'mood':
-        return this.person(cue.who).actor.setMood(cue.mood);
+        return this.actor(cue.who).setMood(cue.mood);
       case 'look':
-        return this.person(cue.who).actor.look(cue.at, cue.s);
+        return this.actor(cue.who).look(cue.at, cue.s);
       case 'gesture': {
-        const { actor, placement } = this.person(cue.who);
-        actor.play(cue.name);
-        const place = cue.who in this.production.stations ? cue.who : 'front';
+        this.actor(cue.who).play(cue.name);
+        const place = this.sound.has(cue.who) ? cue.who : 'front';
         if (cue.name === 'exhale' || cue.name === 'gasp')
           sound.play(cue.name, place);
         if (
@@ -388,29 +636,33 @@ export class Player {
           cue.name === 'leanIn'
         )
           sound.play('cloth', place);
-        if (cue.name === 'prop' && placement.rig.prop?.turn)
+        if (
+          cue.name === 'prop' &&
+          this.production.cast[cue.who]?.rig.prop?.turn
+        )
           sound.play('keys', place);
         return;
       }
-      case 'pose': {
-        const person = this.person(cue.who);
-        const next =
-          cue.pose === 'base'
-            ? person.placement
-            : person.placement.poses?.[cue.pose];
+      case 'pose':
         // The swap itself waits for closed eyes, in draw().
-        if (next && next.image !== person.look.image) {
-          person.next = next;
-          person.actor.blink();
-        }
+        if (cue.pose === 'base') this.faces.delete(cue.who);
+        else this.faces.set(cue.who, cue.pose);
+        return this.actor(cue.who).blink();
+      case 'set':
+        return this.goTo(cue.id, cue.how ?? 'fade');
+      case 'ambience':
+        return sound.ambience(cue.id);
+      case 'mark':
         return;
-      }
-      case 'camera':
+      case 'camera': {
+        const place = this.set.places?.[cue.at];
         this.suggested = {
-          x: this.production.stations[cue.at] ?? 0,
+          x: this.set.stations?.[cue.at] ?? place?.x ?? 0,
+          ...(this.set.kind !== 'room' && place ? { y: place.y } : {}),
           zoom: cue.zoom ?? 1,
         };
         return;
+      }
       case 'sound':
         return sound.play(cue.id, cue.at);
       case 'learn':
@@ -425,7 +677,11 @@ export class Player {
         if (!video) return;
         video.currentTime = 0;
         void video.play().catch(() => undefined);
-        this.takes.set(cue.who, { video, mix: 0, left: video.duration });
+        this.takes.set(cue.who, {
+          video,
+          mix: 0,
+          left: video.duration - 0.2,
+        });
         return;
       }
       case 'light':
@@ -437,13 +693,13 @@ export class Player {
           Object.assign(lightGoal, { lamp: 0.02 });
           this.light.lamp = 0.02;
           sound.play('lamp', 'front');
-        } else if (cue.id === 'swing') this.swingAge = 0;
+        } else if (cue.id === 'open') lightGoal.fade = 1;
+        else if (cue.id === 'swing') this.swingAge = 0;
         else if (cue.id === 'dip') this.flicker = 0.35;
         else if (cue.id === 'black') lightGoal.fade = 0;
         else if (cue.id === 'dawn') {
           Object.assign(lightGoal, { lamp: 0, dawn: 1, fade: 1 });
           Object.assign(this.light, { lamp: 0, dawn: 1 });
-          sound.mood('dawn');
         }
         return;
       case 'custom':
@@ -452,29 +708,35 @@ export class Player {
   }
 
   private custom(id: string): void {
-    if (id.startsWith('write:')) {
-      this.sound.play('pencil', id.slice(6));
+    this.production.onCustom?.(id);
+    const [what, detail = ''] = id.split(':');
+    if (what === 'write') {
+      this.sound.play('pencil', this.sound.has(detail) ? detail : 'front');
       this.show(
         this.ui.page,
         typeset(this.production.written?.(this.settings.language) ?? ''),
       );
-    } else if (id === 'page-away') this.ui.page.classList.remove('on');
-    else if (id.startsWith('leave:')) {
-      const who = id.slice(6);
+    } else if (what === 'page') {
+      this.show(
+        this.ui.page,
+        typeset(this.production.written?.(this.settings.language) ?? ''),
+      );
+      this.ui.page.classList.add('done');
+    } else if (what === 'page-away')
+      this.ui.page.classList.remove('on', 'done');
+    else if (what === 'drive') {
+      this.road.order(detail);
+      if (detail === 'stop') this.sound.play('brake', 'front');
+    } else if (what === 'music') this.sound.score(detail);
+    else if (what === 'leave')
       for (const person of this.people)
-        if (
-          who === 'all' ||
-          person.actor.id === who ||
-          (who === 'back' && !person.placement.front)
-        )
-          person.goal = 0;
-    }
+        if (detail === 'all' || person.actor.id === detail) person.goal = 0;
   }
 
   private finish(): void {
     this.ui.subtitle.classList.remove('on');
     this.ui.caption.classList.remove('on');
-    this.onEnd();
+    this.callbacks.ended();
   }
 
   // ---- Frame ----
@@ -486,10 +748,11 @@ export class Player {
     this.readPad();
     if (this.paused || document.hidden) return;
     this.tick(dt);
+    if (!this.set) return;
     this.draw();
     // Lower the resolution before the player notices a stutter.
     this.slow = dt > 0.03 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    if (this.slow > 45 && this.renderer.quality > 0.5) {
+    if (this.slow > 45 && this.renderer.quality > 0.4) {
       this.renderer.quality -= 0.15;
       this.slow = 0;
     }
@@ -514,49 +777,78 @@ export class Player {
 
   private tick(dt: number): void {
     this.time += dt;
-    const { view, light, lightGoal, production, ui } = this;
+    const { view, light, lightGoal, ui } = this;
+    this.changePlace(dt);
+    if (!this.set) {
+      // Nothing on screen yet: the first cue opens the first place.
+      if (!this.next) this.director.update(dt);
+      return;
+    }
+    const { set } = this;
+    const room = set.kind === 'room';
 
     // Where the player looks: the scene suggests, the player decides.
-    const px =
-      this.pointer && this.pointer.kind !== 'touch'
-        ? this.pointer.x * 2 - 1
-        : 0;
-    const edge = Math.max(0, Math.abs(px) - 0.62) / 0.38;
-    const steer =
-      Math.sign(px) * edge * edge * (3 - 2 * edge) * 1180 + this.stick * 1180;
-    const limits = [
-      Math.min(...production.stops),
-      Math.max(...production.stops),
-    ] as const;
-    const aim = clamp(
-      this.suggested.x + this.turned + steer,
-      limits[0],
-      limits[1],
-    );
-    view.x = ease(view.x, aim, this.settings.calmCamera ? 2 : 3, dt);
+    const mouse = this.pointer && this.pointer.kind !== 'touch';
+    const px = mouse ? this.pointer!.x * 2 - 1 : 0;
+    const py = mouse ? this.pointer!.y * 2 - 1 : 0;
     const aspect = this.root.clientWidth / Math.max(1, this.root.clientHeight);
-    const base = Math.max(1270, 640 / aspect);
-    view.height = ease(
-      view.height,
-      (this.near ? base * 0.56 : base) / this.suggested.zoom,
-      1.5,
-      dt,
-    );
-    view.y = ease(
-      view.y,
-      this.near ? 1090 : 700 - (this.suggested.zoom - 1) * 600,
-      2.4,
-      dt,
-    );
-    const drift = this.settings.calmCamera ? 0 : 1;
+    const base = this.frameHeight();
+    const height = (this.near ? base * 0.56 : base) / this.suggested.zoom;
+    view.height = ease(view.height, height, room ? 1.5 : 1.1, dt);
+    const calm = this.settings.calmCamera;
+    let aim: number;
+    if (room) {
+      const edge = Math.max(0, Math.abs(px) - 0.62) / 0.38;
+      const steer =
+        Math.sign(px) * edge * edge * (3 - 2 * edge) * 1180 + this.stick * 1180;
+      const stops = set.stops ?? [0];
+      aim = clamp(
+        this.suggested.x + this.turned + steer,
+        Math.min(...stops),
+        Math.max(...stops),
+      );
+      view.x = ease(view.x, aim, calm ? 2 : 3, dt);
+      view.y = ease(
+        view.y,
+        this.near ? 1090 : this.frameY() - (this.suggested.zoom - 1) * 600,
+        2.4,
+        dt,
+      );
+    } else {
+      const slackX = Math.max(0, set.width - view.height * aspect) / 2;
+      const slackY = Math.max(0, set.height - view.height) / 2;
+      aim = clamp(
+        this.suggested.x + this.turned + (px + this.stick) * slackX * 0.8,
+        -slackX,
+        slackX,
+      );
+      const middle = set.height / 2;
+      const y = clamp(
+        (this.suggested.y ?? this.frameY()) + py * slackY * 0.5,
+        middle - slackY,
+        middle + slackY,
+      );
+      view.x = clamp(ease(view.x, aim, calm ? 1.6 : 2.2, dt), -slackX, slackX);
+      view.y = clamp(
+        ease(view.y, y, calm ? 1.6 : 2.2, dt),
+        middle - slackY,
+        middle + slackY,
+      );
+    }
+    const drift = calm ? 0 : 1;
     view.sway = [
       (Math.sin(this.time * 0.31) * 0.5 + Math.sin(this.time * 0.83) * 0.22) *
         drift +
         px * 0.6 * drift,
       (Math.sin(this.time * 0.43 + 1) * 0.4 +
         Math.sin(this.time * 1.21) * 0.15) *
-        drift,
+        drift +
+        (room ? 0 : py * 0.4 * drift),
     ];
+    if (set.kind === 'road') {
+      this.road.update(dt, set.rain ?? 1);
+      this.sound.drive(this.road.speed, this.road.takeWipe());
+    }
 
     // The lamp hums, dips, and swings when the door slams.
     this.swingAge += dt;
@@ -598,7 +890,11 @@ export class Player {
     }
     for (const [who, take] of this.takes) {
       take.left -= dt;
-      take.mix = clamp(take.mix + (take.left > 0.25 ? dt : -dt) * 5, 0, 1);
+      take.mix = clamp(
+        take.mix + (take.left > 0.45 ? dt * 4 : -dt * 2.3),
+        0,
+        1,
+      );
       if (take.left <= 0 && take.mix === 0) this.takes.delete(who);
     }
 
@@ -608,15 +904,20 @@ export class Player {
       ui.note.classList.remove('on');
 
     const gaze = this.gazePoint();
-    const found = Object.entries(production.places).find(
-      ([, place]) =>
+    const spots = this.production.scene.spots;
+    const found = Object.entries(set.places ?? {}).find(
+      ([id, place]) =>
+        spots.some((spot) => spot.id === id) &&
         Math.hypot(place.x - gaze.x, place.y - gaze.y) < place.r &&
         this.light.lamp > 0.5,
     )?.[0];
     const away = Math.abs(aim - this.suggested.x) > 320 || this.near;
     this.director.observe(found, away, dt);
     ui.ring.classList.toggle('near', found !== undefined);
-    this.director.update(dt);
+    // Time stops while a place is still on its way.
+    if (!this.next) this.director.update(dt);
+    this.placeMarks();
+    this.placePage();
     this.sound.face(view.x / 1180);
   }
 
@@ -633,16 +934,31 @@ export class Player {
         pose = person.actor.update(Math.min(left, 1 / 20));
       pose ??= person.actor.update(0);
       this.poses.set(person.actor.id, pose);
-      if (person.next && pose.lids > 0.8) {
-        person.look = person.next;
-        delete person.next;
+      const { actor, placement } = person;
+      const def = this.production.cast[actor.id]!;
+      const wanted =
+        this.faces.get(actor.id) ?? def.tiles?.eyes[actor.attention];
+      if (
+        wanted !== this.shownFaces.get(actor.id) &&
+        (pose.lids > 0.8 || !this.shownFaces.has(actor.id))
+      )
+        this.shownFaces.set(actor.id, wanted);
+      const face = this.shownFaces.get(actor.id);
+      if (face) {
+        // The painted eyes already look that way: keep only the small moves.
+        const [x, y] = def.actor.sees[actor.attention] ?? [0, 0];
+        pose = {
+          ...pose,
+          gazeX: clamp(pose.gazeX - x, -0.35, 0.35),
+          gazeY: clamp(pose.gazeY - y, -0.35, 0.35),
+        };
       }
-      const take = this.takes.get(person.actor.id);
+      const take = this.takes.get(actor.id);
       return {
-        placement: person.placement,
+        placement,
+        person: def,
         pose,
-        image: person.look.image,
-        rig: person.look.rig,
+        ...(face ? { face } : {}),
         show: person.show,
         ...(take ? { clip: { video: take.video, mix: take.mix } } : {}),
       };
@@ -650,7 +966,41 @@ export class Player {
     people.sort(
       (a, b) => Number(a.placement.front) - Number(b.placement.front),
     );
-    this.renderer.render(this.view, this.light, people, this.time);
+    const { set, road } = this;
+    const film = set.film ? this.films(set.film) : undefined;
+    this.renderer.render(
+      {
+        set,
+        image: this.image,
+        ...(film ? { film } : {}),
+        ...(this.from ? { from: this.from } : {}),
+        ...(set.kind === 'road'
+          ? {
+              drive: {
+                distance: road.distance,
+                speed: road.speed,
+                man: road.man,
+                manImage: set.passer ?? '',
+                wipe: road.wipe,
+                behind: road.behind,
+                brake: road.brake,
+              },
+            }
+          : {}),
+      },
+      this.view,
+      { ...this.light, fade: this.light.fade * this.curtain },
+      people,
+      this.time,
+    );
+  }
+
+  /** The film of a place loops while it is on screen. */
+  private films(id: string): HTMLVideoElement | undefined {
+    const video = this.readyClip(id);
+    if (video && video.paused && !video.ended)
+      void video.play().catch(() => undefined);
+    return video;
   }
 
   // ---- Input ----
@@ -658,7 +1008,8 @@ export class Player {
   private readonly abort = new AbortController();
 
   private turn(direction: -1 | 1): void {
-    const { stops } = this.production;
+    const wide = this.set.width / 2;
+    const stops = this.set.stops ?? [-wide, -wide / 2, 0, wide / 2, wide];
     const here = this.suggested.x + this.turned;
     const at = stops.reduce(
       (best, x, i) =>
@@ -671,9 +1022,7 @@ export class Player {
   }
 
   private moveChoice(direction: -1 | 1): void {
-    const buttons = [
-      ...this.ui.choices.querySelectorAll<HTMLElement>('button'),
-    ];
+    const buttons = this.buttons();
     const at = buttons.indexOf(document.activeElement as HTMLElement);
     const next =
       at < 0 ? (direction > 0 ? 0 : buttons.length - 1) : at + direction;
@@ -710,7 +1059,8 @@ export class Player {
     root.addEventListener(
       'wheel',
       (event) => {
-        if (Math.abs(event.deltaY) > 4) this.near = event.deltaY < 0;
+        if (Math.abs(event.deltaY) > 4 && this.set?.kind === 'room')
+          this.near = event.deltaY < 0;
       },
       { signal, passive: true },
     );
@@ -741,11 +1091,13 @@ export class Player {
       if (moved || event.type === 'pointercancel') {
         // Settle on whoever is closest.
         const here = this.suggested.x + this.turned;
-        const stop = this.production.stops.reduce((a, b) =>
+        if (this.set.kind !== 'room') return;
+        const stop = (this.set.stops ?? [0]).reduce((a, b) =>
           Math.abs(b - here) < Math.abs(a - here) ? b : a,
         );
         this.turned = stop - this.suggested.x;
-      } else if (this.options.length > 0) this.near = !this.near;
+      } else if (this.options.length > 0)
+        this.near = this.set.kind === 'room' && !this.near;
       else this.director.advance();
     };
     root.addEventListener('pointerup', release, { signal });
@@ -770,7 +1122,7 @@ export class Player {
         ) {
           if (event.repeat) return event.preventDefault();
           this.pointer = undefined;
-          this.near = !this.near;
+          this.near = this.set.kind === 'room' && !this.near;
         } else if (key === 'Enter' && this.options.length === 0)
           this.director.advance();
         else if (number >= 1 && number <= this.options.length)
@@ -808,7 +1160,8 @@ export class Player {
       if (pressed(13)) this.moveChoice(1);
       if (pressed(14)) this.turn(-1);
       if (pressed(15)) this.turn(1);
-      if (pressed(6) || pressed(7)) this.near = !this.near;
+      if (pressed(6) || pressed(7))
+        this.near = this.set?.kind === 'room' && !this.near;
       if (pressed(0)) {
         const chosen = (document.activeElement as HTMLElement | null)?.dataset
           ?.id;

@@ -158,7 +158,7 @@ button:focus-visible {
     0 1px 2px #000;
   animation: appear 1.1s calc(0.35s + var(--i) * 0.55s) both;
 }
-.choices button::after {
+.choices button > span::after {
   content: '';
   display: block;
   height: 1px;
@@ -167,7 +167,7 @@ button:focus-visible {
   scale: 0 1;
   transition: scale 0.35s;
 }
-.choices button:is(:hover, :focus-visible, .picked)::after {
+.choices button:is(:hover, :focus-visible, .picked) > span::after {
   scale: 1 1;
 }
 @keyframes appear {
@@ -176,13 +176,108 @@ button:focus-visible {
     filter: blur(5px);
   }
 }
-.large .subtitle,
-.large .choices button,
-.large .page {
-  font-size: 34px;
+/* Reading comfort: size and band are chosen in the settings. */
+#stage {
+  --text: 1;
 }
-.large .note {
-  font-size: 28px;
+#stage[data-text='1'] {
+  --text: 1.3;
+}
+#stage[data-text='2'] {
+  --text: 1.65;
+}
+.subtitle {
+  font-size: calc(24px * var(--text));
+}
+.subtitle.inner {
+  font-style: italic;
+}
+.note {
+  font-size: calc(21px * var(--text));
+}
+.choices button {
+  font-size: calc(clamp(21px, 2.2vw, 28px) * var(--text));
+}
+.band .subtitle,
+.band .note,
+.band .caption {
+  background: #000c;
+  padding: 8px 18px;
+}
+/* Written by hand, in the notebook on the table. */
+.page.paper {
+  top: 0;
+  left: 0;
+  translate: none;
+  text-align: left;
+  text-wrap: wrap;
+  color: #2b2a2e;
+  text-shadow: none;
+  transition: opacity 0.4s;
+}
+.page.done {
+  animation: none;
+  mask: none;
+}
+
+/* Words placed on the things they name. */
+.marks {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.5s;
+}
+.marks.on {
+  opacity: 1;
+}
+.marks button {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  padding: 0;
+  font-size: calc(20px * var(--text));
+  line-height: 1.2;
+  text-shadow:
+    0 0 14px #000,
+    0 0 5px #000,
+    0 1px 2px #000;
+}
+.marks.on button {
+  pointer-events: auto;
+}
+.marks button > span {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 5px;
+  width: max-content;
+  max-width: 230px;
+  min-width: 48px;
+  min-height: 62px;
+  translate: -50% 0;
+  text-align: center;
+  animation: appear 0.9s calc(0.3s + var(--i) * 0.18s) both;
+}
+.marks button > span::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  margin-top: 16px;
+  border-radius: 50%;
+  background: var(--bone);
+  box-shadow: 0 0 0 4px #0007;
+  transition: scale 0.25s;
+}
+.marks button:is(:hover, :focus-visible, .picked) > span::before {
+  scale: 1.7;
+}
+.marks button:focus-visible {
+  outline: none;
+}
+.marks button:focus-visible > span {
+  outline: 2px solid var(--bone);
+  outline-offset: 3px;
 }
 .live {
   position: absolute;
@@ -217,54 +312,119 @@ button:focus-visible {
 }
 
 #title,
-#menu {
+#menu,
+#epilogue {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 18px;
-  padding: 24px;
-  text-align: center;
-  background: #000;
+  overflow: auto;
+}
+#title {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(20px, 4vh, 44px);
+  padding: 24px clamp(24px, 8vw, 130px);
 }
 #title h1 {
   margin: 0;
   font-weight: 400;
-  font-size: clamp(48px, 9vw, 108px);
-  line-height: 1.05;
+  font-size: clamp(54px, 9vw, 128px);
+  line-height: 1;
+  text-shadow: 0 0 60px #000;
+}
+#title nav,
+#menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+#title nav button,
+#menu > button,
+#epilogue > button {
+  min-height: 48px;
+  padding: 6px 0;
+  font-size: clamp(21px, 2.2vw, 27px);
+  text-align: left;
+  text-shadow: 0 0 14px #000;
+  text-decoration: underline transparent 1px;
+  text-underline-offset: 7px;
+  transition: text-decoration-color 0.25s;
+}
+#title nav button:is(:hover, :focus-visible),
+#menu > button:is(:hover, :focus-visible),
+#epilogue > button:is(:hover, :focus-visible) {
+  text-decoration-color: var(--bone);
 }
 #title p {
   margin: 0;
-  max-width: 34em;
+  max-width: 30em;
   color: var(--dim);
-  font-size: 18px;
-}
-#enter,
-#menu button {
-  min-height: 52px;
-  padding: 10px 28px;
-  border: 1px solid #57503f;
-  font-size: 22px;
-}
-#enter:disabled {
-  color: var(--dim);
-  cursor: default;
+  font-size: 17px;
+  text-shadow: 0 0 10px #000;
 }
 #menu {
-  background: #000d;
-  overflow: auto;
+  background: #050403ee;
+  padding: max(28px, 7vh) 24px 40px;
+  align-items: stretch;
+  width: min(560px, 100%);
 }
-#menu h2 {
-  margin: 0;
+#menu h2,
+#epilogue h2 {
+  margin: 0 0 12px;
   font-weight: 400;
+  font-size: 34px;
+}
+#menu h3,
+#epilogue h3 {
+  margin: 22px 0 4px;
+  font-weight: 400;
+  font-size: 21px;
+  color: var(--dim);
+}
+#menu p {
+  color: var(--dim);
+  font-size: 17px;
+}
+#menu small {
+  display: block;
+  color: var(--dim);
+  font-size: 16px;
+  line-height: 1.3;
+}
+#epilogue {
+  background: #070605f2;
+  padding: max(40px, 9vh) max(24px, calc(50vw - 340px)) 60px;
+}
+#epilogue ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#epilogue li {
+  padding: 7px 0;
+}
+#epilogue small {
+  display: block;
+  color: var(--dim);
+  font-size: 17px;
+}
+#epilogue .written,
+#epilogue s {
+  font:
+    300 20px/2 'Playwrite FR Trad',
+    cursive;
+}
+#epilogue > button {
+  margin-top: 28px;
 }
 #menu label {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 32px;
-  width: min(440px, 88vw);
+  width: 100%;
   min-height: 48px;
 }
 #menu input[type='checkbox'] {
@@ -293,17 +453,27 @@ button:focus-visible {
   text-shadow: 0 0 8px #000;
 }
 @media (max-width: 720px) {
+  #title {
+    justify-content: flex-end;
+    padding-bottom: 48px;
+  }
+  .marks button > span {
+    max-width: 150px;
+  }
+}
+@media (max-width: 720px) {
   .choices {
     flex-direction: column;
     align-items: center;
     gap: 0;
   }
-  .subtitle {
-    font-size: 21px;
+  #stage {
+    --text: 0.9;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .choices button,
+  .marks button > span,
   .page.on {
     animation: none;
     mask: none;

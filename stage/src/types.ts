@@ -95,6 +95,17 @@ export type Cue =
   | { readonly do: 'sound'; readonly id: string; readonly at?: string }
   | { readonly do: 'light'; readonly id: string }
   | { readonly do: 'learn'; readonly fact: string }
+  /** Something the story must remember that is not evidence. */
+  | { readonly do: 'mark'; readonly id: string }
+  /** Go somewhere else: another picture, other people, another sound. */
+  | {
+      readonly do: 'set';
+      readonly id: string;
+      /** `dissolve` keeps the frame, `fade` goes through black. */
+      readonly how?: 'fade' | 'dissolve' | 'cut';
+      readonly s?: number;
+    }
+  | { readonly do: 'ambience'; readonly id: string }
   /** Words on screen that nobody says. */
   | { readonly do: 'caption'; readonly line: string; readonly s: number }
   /** Free hook for the host: writing a rule, leaving the room... */
@@ -111,13 +122,22 @@ export type Cue =
 
 export interface Context {
   readonly known: ReadonlySet<string>;
+  /** Everything remembered with a `mark` cue. */
+  readonly marks: ReadonlySet<string>;
   readonly choices: readonly string[];
 }
+
+/** A value, or a way to work it out from what happened so far. */
+export type Live<T> = T | ((context: Context) => T);
 
 export interface Option {
   readonly id: string;
   readonly line: string;
   readonly to: string;
+  /** Shown on this place of the picture instead of at the bottom. */
+  readonly at?: string;
+  /** Moving around, not deciding: no silence held afterwards. */
+  readonly quick?: boolean;
 }
 
 export interface Beat {
@@ -127,16 +147,20 @@ export interface Beat {
     | 'CHARACTER_REACTION'
     | 'CONSEQUENCE'
     | 'EXIT_SCENE';
-  readonly cues: readonly Cue[];
+  /** The game can be resumed from here. Names the chapter. */
+  readonly save?: string;
+  readonly cues: Live<readonly Cue[]>;
   /** Beat that follows when there is nothing to decide. */
-  readonly next?: string;
+  readonly next?: Live<string>;
   readonly decide?: {
     readonly options: (context: Context) => readonly Option[];
     /** What people do while the player thinks. Never changes the outcome. */
-    readonly meanwhile?: readonly {
-      readonly after: number;
-      readonly cues: readonly Cue[];
-    }[];
+    readonly meanwhile?: Live<
+      readonly {
+        readonly after: number;
+        readonly cues: readonly Cue[];
+      }[]
+    >;
   };
 }
 
@@ -154,4 +178,13 @@ export interface SceneDef {
   readonly start: string;
   readonly beats: Readonly<Record<string, Beat>>;
   readonly spots: readonly Spot[];
+}
+
+/** Enough to carry on later from a saved beat. */
+export interface Snapshot {
+  readonly beat: string;
+  readonly known: readonly string[];
+  readonly marks: readonly string[];
+  readonly choices: readonly string[];
+  readonly seen: readonly string[];
 }

@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "test": "vitest run",
     "build:scene": "node scripts/build.mjs",
+    "check:scene": "node scripts/check.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm typecheck && pnpm test"

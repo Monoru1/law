@@ -4,11 +4,14 @@ import {
   checkScene,
   Director,
   moods,
+  walk,
+  type Beat,
   type Cue,
   type Host,
   type Option,
   type Pose,
   type SceneDef,
+  type Snapshot,
 } from '../src/index.ts';
 
 const sees = { front: [0, -0.4], table: [0, 0.6], side: [0.9, 0] } as const;
@@ -246,15 +249,103 @@ describe('director', () => {
 describe('scene check', () => {
   it('accepts a complete scene and names what is missing', () => {
     const lines = new Set(['hello', 'yes', 'quiet', 'dry', 'hands']);
-    expect(checkScene(scene, lines)).toEqual([]);
+    expect(checkScene(() => ({ scene }), { lines }, 60).errors).toEqual([]);
     lines.delete('dry');
     const broken = {
       ...scene,
       beats: { ...scene.beats, lost: scene.beats.out! },
     };
-    expect(checkScene(broken, lines)).toEqual([
-      'talk: missing line "dry"',
-      'lost: unreachable',
-    ]);
+    expect(
+      [...checkScene(() => ({ scene: broken }), { lines }, 60).errors].sort(),
+    ).toEqual(['lost: never reached', 'missing line "dry"']);
+  });
+
+  it('names a broken link and a story that never ends', () => {
+    const beat = (next: string): Beat => ({
+      phase: 'AMBIENT_IDLE',
+      cues: [],
+      next,
+    });
+    const run = (beats: SceneDef['beats']) =>
+      checkScene(
+        () => ({ scene: { id: 'x', start: 'a', beats, spots: [] } }),
+        { lines: new Set() },
+        1,
+      ).errors.join();
+    expect(run({ a: beat('nowhere') })).toContain('unknown beat "nowhere"');
+    expect(
+      run({ a: { ...beat('a'), cues: [{ do: 'wait', s: 90 }] } }),
+    ).toContain('never ends');
+  });
+});
+
+describe('a long story', () => {
+  const night: SceneDef = {
+    id: 'night',
+    start: 'road',
+    spots: [],
+    beats: {
+      road: {
+        phase: 'AMBIENT_IDLE',
+        cues: [],
+        decide: {
+          options: () => [
+            { id: 'stop', line: 'stop', to: 'stopped' },
+            { id: 'go', line: 'go', to: 'house', quick: true },
+          ],
+        },
+      },
+      stopped: {
+        phase: 'CONSEQUENCE',
+        cues: [{ do: 'mark', id: 'helped' }],
+        next: 'house',
+      },
+      house: {
+        phase: 'ENTER_SCENE',
+        save: 'house',
+        cues: ({ marks }) => [
+          { do: 'set', id: marks.has('helped') ? 'warm' : 'cold', how: 'cut' },
+        ],
+        next: ({ choices }) => (choices.includes('stop') ? 'thanked' : 'end'),
+      },
+      thanked: { phase: 'CONSEQUENCE', cues: [], next: 'end' },
+      end: { phase: 'EXIT_SCENE', cues: [] },
+    },
+  };
+
+  it('remembers what was done, and changes with it', () => {
+    const [helped, passed] = [walk(night, () => 0), walk(night, () => 1)];
+    expect([...helped.sets]).toEqual(['warm']);
+    expect(helped.beats).toContain('thanked');
+    expect([...passed.sets]).toEqual(['cold']);
+    expect(passed.beats).not.toContain('thanked');
+  });
+
+  it('resumes from a chapter exactly as it was left', () => {
+    let saved: Snapshot | undefined;
+    const host = (sets: string[]): Host => ({
+      lineLength: () => 0,
+      clipLength: () => undefined,
+      perform: (cue) => void (cue.do === 'set' && sets.push(cue.id)),
+      offer: () => undefined,
+      chosen: () => undefined,
+      noticed: () => undefined,
+      checkpoint: (_, snapshot) => (saved = snapshot),
+      ended: () => undefined,
+    });
+    const first = new Director(night, host([]));
+    first.update(0.1);
+    first.choose('stop');
+    first.update(2);
+    expect(saved).toMatchObject({ beat: 'house', marks: ['helped'] });
+    const sets: string[] = [];
+    const again = new Director(
+      night,
+      host(sets),
+      JSON.parse(JSON.stringify(saved)) as Snapshot,
+    );
+    again.update(1);
+    expect(sets).toEqual(['warm']);
+    expect(again.state).toBe('EXIT_SCENE');
   });
 });

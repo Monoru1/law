@@ -1,220 +1,476 @@
+import { Library } from './library.ts';
+import {
+  picturesOf,
+  Player,
+  typeset,
+  type Save,
+  type Settings,
+} from './player.ts';
 import type { Production } from './production.ts';
-import { loadImages, Player, typeset, type Settings } from './player.ts';
+import { Renderer } from './renderer.ts';
+import { readSettings, Store, writeSettings } from './store.ts';
 
 const words = {
   fr: {
-    hint: 'Vous êtes assis à cette table. Tournez la tête, regardez leurs mains, écoutez. Un casque change tout.',
-    keys: 'Souris vers les bords ou ← → : tourner la tête. Molette ou Espace : se pencher. Entrée : passer une réplique.',
-    keysTouch:
-      'Glissez pour tourner la tête. Touchez pour passer une réplique, ou pour vous pencher.',
-    enter: 'S’asseoir',
-    again: 'Recommencer',
-    failed: 'Votre navigateur ne peut pas afficher cette scène.',
-    options: 'Options',
-    voices: 'Voix provisoires',
-    calm: 'Caméra immobile',
-    large: 'Grand texte',
-    volume: 'Volume',
-    language: 'Langue des textes',
-    back: 'Reprendre',
+    hint: 'Un casque change tout. Horreur psychologique : une mort, de la culpabilité, aucune image violente.',
+    fresh: 'Nouvelle nuit',
+    resume: 'Reprendre',
+    chapters: 'Chapitres',
+    settings: 'Réglages',
+    full: 'Plein écran',
+    failed: 'Votre navigateur ne peut pas afficher ce jeu.',
+    pause: 'Pause',
+    title: 'Revenir au titre',
+    back: 'Retour',
     loading: 'Un instant',
+    sound: 'Son',
+    volume: 'Volume général',
+    voiceVolume: 'Voix',
+    musicVolume: 'Musique',
+    voices: 'Voix des personnages',
+    words: 'Textes',
+    textSize: 'Taille',
+    sizes: ['Normale', 'Grande', 'Très grande'],
+    textBand: 'Bandeau sombre',
+    names: 'Nom de qui parle',
+    language: 'Langue',
+    picture: 'Image',
+    calmCamera: 'Caméra immobile',
+    light: 'Mode allégé',
+    lightNote: 'Images réduites, sans prises filmées. Au prochain lancement.',
+    sharpness: 'Netteté',
+    keys: 'Souris ou glissement : regarder. Clic, Entrée : passer une réplique. Flèches, chiffres : choisir. Espace : se pencher sur la table. Échap : pause.',
+    end: 'Fin de la première nuit',
   },
   en: {
-    hint: 'You are sitting at this table. Turn your head, look at their hands, listen. Headphones change everything.',
-    keys: 'Mouse to the edges or ← → : turn your head. Wheel or Space: lean in. Enter: skip a line.',
-    keysTouch: 'Swipe to turn your head. Tap to skip a line, or to lean in.',
-    enter: 'Sit down',
-    again: 'Start again',
-    failed: 'Your browser cannot display this scene.',
-    options: 'Options',
-    voices: 'Placeholder voices',
-    calm: 'Still camera',
-    large: 'Large text',
-    volume: 'Volume',
-    language: 'Text language',
-    back: 'Resume',
+    hint: 'Headphones change everything. Psychological horror: a death, guilt, no violent images.',
+    fresh: 'New night',
+    resume: 'Resume',
+    chapters: 'Chapters',
+    settings: 'Settings',
+    full: 'Full screen',
+    failed: 'Your browser cannot display this game.',
+    pause: 'Paused',
+    title: 'Back to title',
+    back: 'Back',
     loading: 'One moment',
+    sound: 'Sound',
+    volume: 'Master volume',
+    voiceVolume: 'Voices',
+    musicVolume: 'Music',
+    voices: 'Character voices',
+    words: 'Text',
+    textSize: 'Size',
+    sizes: ['Normal', 'Large', 'Very large'],
+    textBand: 'Dark band',
+    names: 'Speaker name',
+    language: 'Language',
+    picture: 'Picture',
+    calmCamera: 'Still camera',
+    light: 'Light mode',
+    lightNote: 'Smaller pictures, no filmed takes. From the next start.',
+    sharpness: 'Sharpness',
+    keys: 'Mouse or swipe: look. Click, Enter: skip a line. Arrows, digits: choose. Space: lean over the table. Esc: pause.',
+    end: 'End of the first night',
   },
 } as const;
 
-const KEY = 'law:settings';
-const readSettings = (): Settings => {
-  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const defaults: Settings = {
-    language: navigator.language.startsWith('fr') ? 'fr' : 'en',
-    voices: true,
-    calmCamera: calm,
-    largeText: false,
-    volume: 0.9,
-  };
-  try {
-    return {
-      ...defaults,
-      ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>),
-    };
-  } catch {
-    return defaults;
-  }
+const make = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  text = '',
+): HTMLElementTagNameMap[K] => {
+  const node = document.createElement(tag);
+  if (text) node.textContent = typeset(text);
+  return node;
+};
+const button = (text: string, run: () => void): HTMLButtonElement => {
+  const node = make('button', text);
+  node.type = 'button';
+  node.onclick = run;
+  return node;
 };
 
-/** Title, menu and restarts. Knows nothing about any particular scene. */
-export const run = async (create: () => Production): Promise<void> => {
+/** The opening picture, alive behind the title. */
+class Opening {
+  private readonly renderer: Renderer;
+  private readonly production: Production;
+  private handle = 0;
+  private time = 0;
+  private fade = 0;
+  private pointer = [0, 0];
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    production: Production,
+    library: Library,
+    calm: boolean,
+  ) {
+    this.production = production;
+    this.renderer = new Renderer(canvas, library, 110);
+    let last = performance.now();
+    const move = (event: PointerEvent) =>
+      (this.pointer = [
+        (event.clientX / innerWidth) * 2 - 1,
+        (event.clientY / innerHeight) * 2 - 1,
+      ]);
+    if (!calm) addEventListener('pointermove', move);
+    const frame = (now: number) => {
+      this.handle = requestAnimationFrame(frame);
+      this.draw(Math.min((now - last) / 1000, 0.1), canvas);
+      last = now;
+    };
+    this.handle = requestAnimationFrame(frame);
+    this.stop = () => {
+      cancelAnimationFrame(this.handle);
+      removeEventListener('pointermove', move);
+    };
+  }
+
+  stop: () => void;
+
+  private x = 0;
+  private y = 0;
+  draw(dt: number, canvas: HTMLCanvasElement): void {
+    const set = this.production.sets.titre!;
+    this.time += dt;
+    this.fade = Math.min(1, this.fade + dt / 2.5);
+    this.x += (this.pointer[0]! - this.x) * Math.min(1, dt * 2);
+    this.y += (this.pointer[1]! - this.y) * Math.min(1, dt * 2);
+    const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+    const height = Math.min(set.height * 0.94, (set.width * 0.94) / aspect);
+    const slack = Math.max(0, set.width - height * aspect) / 2;
+    // On a narrow screen, the chair stays in the picture.
+    const x = aspect < 1.2 ? Math.min(slack, set.view?.x ?? 0) : 0;
+    this.renderer.render(
+      { set, image: set.image },
+      {
+        x: Math.min(slack, x + this.x * Math.min(slack, 40)),
+        y: set.height / 2,
+        height,
+        sway: [this.x + Math.sin(this.time * 0.3) * 0.4, this.y * 0.5],
+      },
+      { lamp: 1, swing: 0, dawn: 0, fade: this.fade },
+      [],
+      this.time,
+    );
+  }
+}
+
+/** Title, saves, pause and settings. Knows nothing about the story itself. */
+export const run = async (
+  create: (data?: unknown) => Production,
+): Promise<void> => {
   const get = <T extends HTMLElement>(id: string) =>
     document.getElementById(id) as T;
-  const [stage, canvas] = [get('stage'), get<HTMLCanvasElement>('picture')];
-  const [title, hint, keys, enter] = [
+  const stage = get('stage');
+  const canvas = get<HTMLCanvasElement>('picture');
+  const [title, titleMenu, hint] = [
     get('title'),
+    get('title-menu'),
     get('hint'),
-    get('keys'),
-    get<HTMLButtonElement>('enter'),
   ];
-  const [menu, menuButton] = [
-    get('menu'),
-    get<HTMLButtonElement>('menu-button'),
-  ];
-  const settings = readSettings();
-  const touch = matchMedia('(hover: none)').matches;
+  const [menu, epilogue] = [get('menu'), get('epilogue')];
+  const menuButton = get<HTMLButtonElement>('menu-button');
+  const settings: Settings = readSettings();
+  const first = create();
+  const store = new Store(first.scene.id);
+  const chapters = first.chapters ?? [];
+  let library = new Library(first.base, settings.light);
+  let lightBuilt = settings.light;
+  let opening: Opening | undefined;
   let player: Player | undefined;
-  let played = false;
   const say = () => words[settings.language];
+  const chapterName = (id: string) =>
+    first.lines[`chapter-${id}`]?.[settings.language] ||
+    first.lines[`chapter-${id}`]?.fr ||
+    id;
 
-  const label = () => {
-    document.documentElement.lang = settings.language;
-    hint.textContent = typeset(say().hint);
-    keys.textContent = typeset(touch ? say().keysTouch : say().keys);
-    enter.textContent = played ? say().again : say().enter;
-    menuButton.textContent = say().options;
-  };
-  label();
-  enter.textContent = say().loading;
+  // ---- Playing ----
 
-  let images: Map<string, HTMLImageElement>;
-  try {
-    images = await loadImages(create(), (done, all) => {
-      enter.textContent =
-        `${say().loading} ${Math.round((done / all) * 100)} %`.replace(
-          ' %',
-          '\u202f%',
-        );
-    });
-  } catch {
-    hint.textContent = say().failed;
-    enter.hidden = true;
-    return;
-  }
-  enter.disabled = false;
-  label();
-
-  const finish = () => {
-    played = true;
-    title.hidden = false;
-    menuButton.hidden = true;
-    label();
-    enter.focus();
-  };
-  enter.onclick = () => {
+  const start = (save?: Save) => {
+    opening?.stop();
+    opening = undefined;
     player?.stop();
-    delete stage.dataset.told;
+    if (lightBuilt !== settings.light) {
+      library = new Library(first.base, settings.light);
+      lightBuilt = settings.light;
+    }
+    const production = create(save?.data);
     try {
-      player = new Player(stage, canvas, create(), images, settings, finish);
+      player = new Player(
+        stage,
+        canvas,
+        production,
+        library,
+        settings,
+        {
+          ended: () => ending(production),
+          save: (next) => store.keep(next, chapters),
+        },
+        save?.at,
+      );
     } catch {
       hint.textContent = say().failed;
       return;
     }
-    player.apply();
     title.hidden = true;
+    epilogue.hidden = true;
     menuButton.hidden = false;
+    menuButton.textContent = say().pause;
     stage.focus();
     void player.start();
     (window as { law?: Player }).law = player;
   };
 
+  const showTitle = () => {
+    player?.stop();
+    player = undefined;
+    menu.hidden = true;
+    epilogue.hidden = true;
+    menuButton.hidden = true;
+    title.hidden = false;
+    opening?.stop();
+    opening = new Opening(canvas, first, library, settings.calmCamera);
+    fillTitle();
+    titleMenu.querySelector('button')?.focus({ preventScroll: true });
+  };
+
+  const fillTitle = (list = false) => {
+    document.documentElement.lang = settings.language;
+    hint.textContent = typeset(say().hint);
+    const { last } = store;
+    if (list) {
+      titleMenu.replaceChildren(
+        ...chapters.flatMap((id) => {
+          const save = store.chapter(id);
+          return save ? [button(chapterName(id), () => start(save))] : [];
+        }),
+        button(say().back, () => fillTitle()),
+      );
+      titleMenu.querySelector('button')?.focus();
+      return;
+    }
+    const resume = last
+      ? [
+          button(`${say().resume} : ${chapterName(last.chapter)}`, () =>
+            start(last),
+          ),
+        ]
+      : [];
+    const several = chapters.filter((id) => store.chapter(id)).length > 1;
+    titleMenu.replaceChildren(
+      ...resume,
+      button(say().fresh, () => start()),
+      ...(several ? [button(say().chapters, () => fillTitle(true))] : []),
+      button(say().settings, () => openSettings()),
+      ...(document.fullscreenEnabled ? [button(say().full, fullScreen)] : []),
+    );
+  };
+
+  const fullScreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen().catch(() => null);
+  };
+
+  // ---- After the night ----
+
+  const ending = (production: Production) => {
+    const page = production.epilogue?.(settings.language);
+    menuButton.hidden = true;
+    if (!page) return showTitle();
+    epilogue.replaceChildren(
+      make('h2', page.title),
+      ...page.blocks.flatMap((block) => {
+        if (block.items.length === 0) return [];
+        const list = make('ul');
+        list.append(
+          ...block.items.map((item) => {
+            const row = make('li');
+            const text = make(item.struck ? 's' : 'span', item.text);
+            if (item.written) text.className = 'written';
+            row.append(text);
+            if (item.note) row.append(make('small', item.note));
+            return row;
+          }),
+        );
+        return [make('h3', block.heading), list];
+      }),
+      button(say().title, showTitle),
+    );
+    epilogue.hidden = false;
+    epilogue.scrollTop = 0;
+    epilogue.querySelector('button')?.focus({ preventScroll: true });
+  };
+
+  // ---- Pause and settings ----
+
+  const save = () => {
+    writeSettings(settings);
+    player?.apply();
+  };
   const close = () => {
     menu.hidden = true;
-    player?.setPaused(false);
-    stage.focus();
+    if (player) {
+      player.setPaused(false);
+      stage.focus();
+    } else titleMenu.querySelector('button')?.focus();
   };
-  const open = () => {
-    if (!title.hidden || !menu.hidden) return;
-    player?.setPaused(true);
-    const row = (text: string, input: HTMLElement) => {
-      const node = document.createElement('label');
-      node.append(text, input);
+  const heading = (text: string) => {
+    const node = make('h2', text);
+    node.id = 'menu-title';
+    return node;
+  };
+  const show = (...nodes: Node[]) => {
+    menu.replaceChildren(...nodes);
+    menu.hidden = false;
+    menu.scrollTop = 0;
+    menu.querySelector<HTMLElement>('button, input, select')?.focus();
+  };
+
+  const openPause = () => {
+    if (!player || !title.hidden || !epilogue.hidden) return;
+    player.setPaused(true);
+    show(
+      heading(say().pause),
+      button(say().resume, close),
+      button(say().settings, () => openSettings()),
+      ...(document.fullscreenEnabled ? [button(say().full, fullScreen)] : []),
+      button(say().title, showTitle),
+      make('p', say().keys),
+    );
+  };
+
+  const openSettings = () => {
+    const row = (text: string, input: HTMLElement, note?: string) => {
+      const node = make('label');
+      const words_ = make('span', text);
+      if (note) words_.append(make('small', note));
+      node.append(words_, input);
       return node;
     };
-    const box = (key: 'voices' | 'calmCamera' | 'largeText') => {
-      const input = document.createElement('input');
-      Object.assign(input, {
-        type: 'checkbox',
-        checked: settings[key],
-        id: `set-${key}`,
-      });
-      input.onchange = () => save(() => (settings[key] = input.checked));
+    const box = (
+      key: 'voices' | 'calmCamera' | 'textBand' | 'names' | 'light',
+    ) => {
+      const input = make('input');
+      Object.assign(input, { type: 'checkbox', checked: settings[key] });
+      input.onchange = () => {
+        settings[key] = input.checked;
+        save();
+      };
       return input;
     };
-    const save = (change: () => void) => {
-      change();
-      try {
-        localStorage.setItem(KEY, JSON.stringify(settings));
-      } catch {
-        // Private browsing: the settings simply last for this visit.
-      }
-      player?.apply();
+    const slider = (
+      key: 'volume' | 'voiceVolume' | 'musicVolume' | 'sharpness',
+      min = 0,
+    ) => {
+      const input = make('input');
+      Object.assign(input, { type: 'range', min: String(min), max: '1' });
+      input.step = '0.05';
+      input.value = String(settings[key]);
+      input.oninput = () => {
+        settings[key] = Number(input.value);
+        save();
+      };
+      return input;
     };
-    const volume = document.createElement('input');
-    Object.assign(volume, {
-      type: 'range',
-      min: '0',
-      max: '1',
-      step: '0.05',
-      value: String(settings.volume),
-      id: 'set-volume',
-    });
-    volume.oninput = () => save(() => (settings.volume = Number(volume.value)));
-    const language = document.createElement('select');
-    language.id = 'set-language';
-    language.append(new Option('Français', 'fr'), new Option('English', 'en'));
-    language.value = settings.language;
-    language.onchange = () => {
-      save(() => (settings.language = language.value === 'en' ? 'en' : 'fr'));
-      label();
-      menu.hidden = true;
-      open();
+    const choice = (
+      options: readonly (readonly [string, string])[],
+      value: string,
+      change: (value: string) => void,
+    ) => {
+      const select = make('select');
+      select.append(...options.map(([id, text]) => new Option(text, id)));
+      select.value = value;
+      select.onchange = () => {
+        change(select.value);
+        save();
+      };
+      return select;
     };
-    const heading = document.createElement('h2');
-    heading.id = 'menu-title';
-    heading.textContent = say().options;
-    const back = document.createElement('button');
-    back.type = 'button';
-    back.textContent = say().back;
-    back.onclick = close;
-    menu.replaceChildren(
-      heading,
-      row(say().volume, volume),
-      row(say().voices, box('voices')),
-      row(say().large, box('largeText')),
-      row(say().calm, box('calmCamera')),
-      row(say().language, language),
-      back,
+    const w = say();
+    const translated = Object.values(first.lines).every((line) => line.en);
+    show(
+      heading(w.settings),
+      make('h3', w.sound),
+      row(w.volume, slider('volume')),
+      row(w.voiceVolume, slider('voiceVolume')),
+      row(w.musicVolume, slider('musicVolume')),
+      row(w.voices, box('voices')),
+      make('h3', w.words),
+      row(
+        w.textSize,
+        choice(
+          w.sizes.map((text, i) => [String(i), text] as const),
+          String(settings.textSize),
+          (value) => (settings.textSize = Number(value)),
+        ),
+      ),
+      row(w.textBand, box('textBand')),
+      row(w.names, box('names')),
+      ...(translated
+        ? [
+            row(
+              w.language,
+              choice(
+                [
+                  ['fr', 'Français'],
+                  ['en', 'English'],
+                ],
+                settings.language,
+                (value) => {
+                  settings.language = value === 'en' ? 'en' : 'fr';
+                  fillTitle();
+                  setTimeout(openSettings);
+                },
+              ),
+            ),
+          ]
+        : []),
+      make('h3', w.picture),
+      row(w.sharpness, slider('sharpness', 0.4)),
+      row(w.calmCamera, box('calmCamera')),
+      row(w.light, box('light'), w.lightNote),
+      button(w.back, () => (player ? openPause() : close())),
     );
-    menu.hidden = false;
-    back.focus();
   };
-  menuButton.onclick = open;
-  addEventListener('menu', () => (menu.hidden ? open() : close()));
+
+  menuButton.onclick = openPause;
+  addEventListener('menu', () => (menu.hidden ? openPause() : close()));
   addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') menu.hidden ? open() : close();
-    if (event.key !== 'Tab' || menu.hidden) return;
-    // Keep the focus inside the dialog.
+    if (event.key === 'Escape') {
+      if (!menu.hidden) close();
+      else openPause();
+    }
+    const dialog = menu.hidden ? (title.hidden ? undefined : titleMenu) : menu;
+    if (!dialog) return;
     const items = [
-      ...menu.querySelectorAll<HTMLElement>('input,select,button'),
+      ...dialog.querySelectorAll<HTMLElement>('input,select,button'),
     ];
-    const [first, last] = [items[0], items.at(-1)];
-    const out = event.shiftKey
-      ? document.activeElement === first
-      : document.activeElement === last;
-    if (!out) return;
-    event.preventDefault();
-    (event.shiftKey ? last : first)?.focus();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const step =
+      event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (step && !(document.activeElement instanceof HTMLSelectElement)) {
+      event.preventDefault();
+      items[(at + step + items.length) % items.length]?.focus();
+    }
+    // Keep the focus inside the dialog.
+    if (event.key === 'Tab' && dialog === menu) {
+      const out = event.shiftKey ? at <= 0 : at === items.length - 1;
+      if (!out) return;
+      event.preventDefault();
+      items[event.shiftKey ? items.length - 1 : 0]?.focus();
+    }
   });
+
+  // ---- Opening ----
+
+  hint.textContent = say().loading;
+  try {
+    await Promise.all(
+      picturesOf(first, first.sets.titre!).map((name) => library.load(name)),
+    );
+    showTitle();
+  } catch {
+    hint.textContent = say().failed;
+  }
 };
