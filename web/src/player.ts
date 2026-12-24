@@ -57,6 +57,17 @@ export const picturesOf = (production: Production, set: SetDef): string[] => [
   }),
 ];
 
+/** The recording of one line, on its own or cut out of the pack. */
+export const voiceOf = async (
+  { voicePack }: Production,
+  library: Library,
+  id: string,
+): Promise<Blob> => {
+  if (!voicePack) return library.file(`voix/${id}.mp3`);
+  const part = voicePack.parts[id]!;
+  return (await library.file(voicePack.file)).slice(part[0], part[1]);
+};
+
 const ease = (from: number, to: number, rate: number, dt: number): number =>
   from + (to - from) * (1 - Math.exp(-rate * dt));
 const clamp = (value: number, min: number, max: number): number =>
@@ -227,7 +238,7 @@ export class Player {
     const voices = Promise.all(
       Object.keys(this.production.voices).map((id) =>
         this.sound
-          .load(id, this.library.file(`voix/${id}.mp3`))
+          .load(id, voiceOf(this.production, this.library, id))
           .catch(() => undefined),
       ),
     );

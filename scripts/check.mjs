@@ -56,7 +56,7 @@ await build({
         const files = Object.values(sample.sets).flatMap((s) => [s.image, s.depth, ...(s.overlays?.() ?? []).map((o) => o.image)]).filter(Boolean);
         const clips = Object.values(sample.clips ?? {}).map((c) => c.file);
         const spoken = Object.entries(sample.lines).filter(([, l]) => l.who).map(([id]) => id);
-        return { ...report, saves, script: Object.fromEntries(spoken.map((id) => [id, [sample.lines[id].who, sample.lines[id].fr]])), files: [...new Set([...files, ...clips, ...Object.values(sample.cast).flatMap((c) => [c.image, c.tiles?.image]).filter(Boolean)])], spoken, unsaid: spoken.filter((id) => !used.has(id)) };
+        return { ...report, saves, packed: sample.voicePack && Object.keys(sample.voicePack.parts), script: Object.fromEntries(spoken.map((id) => [id, [sample.lines[id].who, sample.lines[id].fr]])), files: [...new Set([...files, ...clips, ...Object.values(sample.cast).flatMap((c) => [c.image, c.tiles?.image]).filter(Boolean)])], spoken, unsaid: spoken.filter((id) => !used.has(id)) };
       };`,
     resolveDir: root,
     loader: 'ts',
@@ -83,8 +83,10 @@ for (const file of result.files)
   await access(join(resolve(folder), 'assets', file)).catch(() =>
     missing.push(file),
   );
-const mute = [];
-for (const id of result.spoken)
+const mute = result.packed
+  ? result.spoken.filter((id) => !result.packed.includes(id))
+  : [];
+for (const id of result.packed ? [] : result.spoken)
   await access(join(resolve(folder), 'assets/voix', `${id}.mp3`)).catch(() =>
     mute.push(id),
   );
@@ -97,7 +99,8 @@ for (const [id, count] of [...result.beats]
   .slice(0, 8))
   console.log(`  le plus rare : ${id} ${count}`);
 if (missing.length) console.log(`images absentes : ${missing.join(', ')}`);
-if (mute.length) console.log(`voix absentes : ${mute.join(', ')}`);
+if (mute.length)
+  console.log(`voix absentes : ${mute.length} sur ${result.spoken.length}`);
 if (result.unsaid.length)
   console.log(`jamais dites : ${result.unsaid.join(', ')}`);
 for (const error of result.errors) console.log(`ERREUR ${error}`);

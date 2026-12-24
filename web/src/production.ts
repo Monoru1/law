@@ -174,6 +174,11 @@ export interface Production {
   readonly scene: SceneDef;
   readonly lines: Readonly<Record<string, Line>>;
   readonly voices: Readonly<Record<string, Voice>>;
+  /** All voices in one file: where each line starts and ends, in bytes. */
+  readonly voicePack?: {
+    readonly file: string;
+    readonly parts: Readonly<Record<string, readonly [number, number]>>;
+  };
   /** Folder that holds images, voices and clips. */
   readonly base: string;
   readonly cast: Readonly<Record<string, PersonDef>>;

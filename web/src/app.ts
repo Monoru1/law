@@ -3,6 +3,7 @@ import {
   picturesOf,
   Player,
   typeset,
+  voiceOf,
   type Save,
   type Settings,
 } from './player.ts';
@@ -541,7 +542,7 @@ export const run = async (
         picturesOf(first, first.sets[id]!).map((name) => library.load(name)),
       ).catch(() => null);
     for (const id of Object.keys(first.voices))
-      void library.file(`voix/${id}.mp3`).catch(() => null);
+      void voiceOf(first, library, id).catch(() => null);
   };
 
   hint.textContent = say().loading;
