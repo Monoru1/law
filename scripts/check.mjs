@@ -1,6 +1,6 @@
 // Plays a production many times without a screen: node scripts/check.mjs <scene folder> [games]
 import { build } from 'esbuild';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,22 +37,26 @@ await build({
                   for (const [, key] of p.lines[cue.line]?.fr.matchAll(/\\{(\\w+)\\}/g) ?? [])
                     if (!p.fill?.(key, 'fr')) throw new Error('empty {' + key + '} in ' + cue.line);
                 }
+                if (cue.do === 'custom' && cue.id.startsWith('read:') && !p.document?.(cue.id.slice(5), 'fr')) throw new Error('nothing to read: ' + cue.id);
+                p.journal?.('fr');
                 if (cue.do === 'custom' && /^(write|page)(:|$)/.test(cue.id) && !p.written?.('fr')) throw new Error('nothing to write');
               },
             },
-            after() {
+            after(game) {
               p.epilogue?.('fr');
+              const wrong = p.verify?.(game) ?? [];
+              if (wrong.length) return wrong;
               // What is saved must be enough to come back.
               const again = createProduction('', JSON.parse(JSON.stringify(p.remember?.() ?? null)) ?? undefined);
               saves++;
               return JSON.stringify(again.epilogue?.('fr').blocks[0]) === JSON.stringify(p.epilogue?.('fr').blocks[0]) ? [] : ['a save loses something'];
             },
           };
-        }, { lines: new Set(Object.keys(sample.lines)), sets: new Set(Object.keys(sample.sets)) }, games);
+        }, { lines: { has: (id) => id in sample.lines }, sets: new Set(Object.keys(sample.sets)) }, games);
         const files = Object.values(sample.sets).flatMap((s) => [s.image, s.depth, ...(s.overlays?.() ?? []).map((o) => o.image)]).filter(Boolean);
         const clips = Object.values(sample.clips ?? {}).map((c) => c.file);
         const spoken = Object.entries(sample.lines).filter(([, l]) => l.who).map(([id]) => id);
-        return { ...report, saves, files: [...new Set([...files, ...clips, ...Object.values(sample.cast).flatMap((c) => [c.image, c.tiles?.image]).filter(Boolean)])], spoken, unsaid: spoken.filter((id) => !used.has(id)) };
+        return { ...report, saves, script: Object.fromEntries(spoken.map((id) => [id, [sample.lines[id].who, sample.lines[id].fr]])), files: [...new Set([...files, ...clips, ...Object.values(sample.cast).flatMap((c) => [c.image, c.tiles?.image]).filter(Boolean)])], spoken, unsaid: spoken.filter((id) => !used.has(id)) };
       };`,
     resolveDir: root,
     loader: 'ts',
@@ -70,6 +74,9 @@ await build({
 const { report } = await import(pathToFileURL(join(out, 'check.mjs')).href);
 const started = performance.now();
 const result = report(games);
+// LINES=<file>: every spoken line, for whoever records or generates voices.
+if (process.env.LINES)
+  await writeFile(process.env.LINES, JSON.stringify(result.script, null, 1));
 await rm(out, { recursive: true });
 const missing = [];
 for (const file of result.files)

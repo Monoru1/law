@@ -136,6 +136,8 @@ export interface Option {
   readonly to: string;
   /** Shown on this place of the picture instead of at the bottom. */
   readonly at?: string;
+  /** Line shown under the choice: what it means in practice. */
+  readonly note?: string;
   /** Moving around, not deciding: no silence held afterwards. */
   readonly quick?: boolean;
 }

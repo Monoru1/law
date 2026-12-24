@@ -161,6 +161,14 @@ export interface Epilogue {
   }[];
 }
 
+/** Something to read at one's own pace. Time does not pass meanwhile. */
+export interface Document {
+  readonly title?: string;
+  readonly paragraphs: readonly string[];
+  /** Handwritten. */
+  readonly written?: boolean;
+}
+
 /** Everything a scene needs, as data. The player code never changes. */
 export interface Production {
   readonly scene: SceneDef;
@@ -187,6 +195,13 @@ export interface Production {
   readonly written?: (language: 'fr' | 'en') => string;
   /** Fills {names} in a line with what happened in this game. */
   readonly fill?: (key: string, language: 'fr' | 'en') => string;
+  /** For `custom: read:<id>`. */
+  readonly document?: (
+    id: string,
+    language: 'fr' | 'en',
+  ) => Document | undefined;
+  /** What the player knows so far, readable at any time. */
+  readonly journal?: (language: 'fr' | 'en') => Epilogue;
   /** Last page, once the story is over. */
   readonly epilogue?: (language: 'fr' | 'en') => Epilogue;
 }

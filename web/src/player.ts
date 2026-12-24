@@ -144,6 +144,7 @@ export class Player {
     | 'choices'
     | 'rule'
     | 'page'
+    | 'reading'
     | 'marks'
     | 'ring'
     | 'wait'
@@ -179,6 +180,7 @@ export class Player {
       note: make('note'),
       caption: make('caption'),
       page: make('page'),
+      reading: make('reading'),
       marks: make('marks'),
       choices: make('choices'),
       rule: make('rule'),
@@ -390,6 +392,11 @@ export class Player {
       const label = element('span', '');
       label.textContent = this.text(option.line);
       node.append(label);
+      if (option.note) {
+        const note = element('small', '');
+        note.textContent = this.text(option.note);
+        node.append(note);
+      }
       node.style.setProperty('--i', before.has(option.id) ? '-9' : String(i));
       node.onclick = () => this.choose(option.id);
       // Reaching something with the keyboard turns the head towards it.
@@ -410,6 +417,10 @@ export class Player {
     choices.replaceChildren(...below.map(button));
     marks.classList.toggle('on', inside.length > 0);
     choices.classList.toggle('on', below.length > 0);
+    choices.classList.toggle(
+      'explained',
+      below.some((option) => option.note),
+    );
     choices.lang = marks.lang = this.settings.language;
     if (focused)
       this.root
@@ -444,7 +455,9 @@ export class Player {
     const x = (page[0] - view.x) * scale + root.clientWidth / 2;
     const y = (page[1] - view.y) * scale + root.clientHeight / 2;
     node.style.width = `${((page[2] - page[0]) * scale).toFixed(1)}px`;
-    node.style.fontSize = `${((page[3] - page[1]) * scale * 0.068).toFixed(1)}px`;
+    // Long rules are written smaller, to stay on the page.
+    const small = Math.min(1, Math.sqrt(75 / (node.textContent?.length || 1)));
+    node.style.fontSize = `${((page[3] - page[1]) * scale * 0.068 * small).toFixed(1)}px`;
     node.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
   }
 
@@ -603,7 +616,11 @@ export class Player {
   private frameHeight(): number {
     const { set, root } = this;
     const aspect = root.clientWidth / Math.max(1, root.clientHeight);
-    if (set.view?.height) return set.view.height;
+    if (set.view?.height)
+      // On a tall screen, step back until the shoulders fit.
+      return set.kind === 'room'
+        ? clamp(500 / aspect, set.view.height, 1130)
+        : set.view.height;
     if (set.kind === 'room') return Math.max(1270, 640 / aspect);
     return Math.min(set.height * 0.93, (set.width * 0.93) / aspect);
   }
@@ -753,6 +770,16 @@ export class Player {
         typeset(this.production.written?.(this.settings.language) ?? ''),
       );
       this.ui.page.classList.add('done');
+    } else if (what === 'read') this.read(detail);
+    else if (what === 'read-away') this.ui.reading.classList.remove('on');
+    else if (what === 'noted') {
+      this.show(
+        this.ui.note,
+        this.settings.language === 'fr'
+          ? 'Noté dans le carnet'
+          : 'Written in the notebook',
+      );
+      this.noteTimer = 2.6;
     } else if (what === 'page-away')
       this.ui.page.classList.remove('on', 'done');
     else if (what === 'drive') {
@@ -762,6 +789,29 @@ export class Player {
     else if (what === 'leave')
       for (const person of this.people)
         if (detail === 'all' || person.actor.id === detail) person.goal = 0;
+  }
+
+  private read(id: string): void {
+    const { reading } = this.ui;
+    const { language } = this.settings;
+    const text = this.production.document?.(id, language);
+    if (!text) return;
+    const sheet = element('div', text.written ? 'written' : '');
+    if (text.title) {
+      const title = element('h2', '');
+      title.textContent = typeset(text.title);
+      sheet.append(title);
+    }
+    for (const words of text.paragraphs) {
+      const node = element('p', '');
+      node.textContent = typeset(words);
+      sheet.append(node);
+    }
+    reading.replaceChildren(sheet);
+    reading.lang = language;
+    reading.scrollTop = 0;
+    reading.classList.add('on');
+    this.ui.live.textContent = sheet.textContent;
   }
 
   private finish(): void {

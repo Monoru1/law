@@ -6,7 +6,7 @@ import {
   type Save,
   type Settings,
 } from './player.ts';
-import type { Production, SetDef } from './production.ts';
+import type { Epilogue, Production, SetDef } from './production.ts';
 import { Renderer } from './renderer.ts';
 import { readSettings, Store, writeSettings } from './store.ts';
 
@@ -22,6 +22,8 @@ const words = {
     full: 'Plein écran',
     failed: 'Votre navigateur ne peut pas afficher ce jeu.',
     pause: 'Pause',
+    notebook: 'Carnet',
+    empty: 'Rien encore.',
     title: 'Revenir au titre',
     back: 'Retour',
     loading: 'Un instant',
@@ -41,7 +43,7 @@ const words = {
     light: 'Mode allégé',
     lightNote: 'Images réduites, sans prises filmées. Au prochain lancement.',
     sharpness: 'Netteté',
-    keys: 'Souris ou glissement : regarder. Clic, Entrée : passer une réplique. Flèches, chiffres : choisir. Espace : se pencher sur la table. Échap : pause.',
+    keys: 'Souris ou glissement : regarder. Clic, Entrée : passer une réplique. Flèches, chiffres : choisir. Espace : se pencher sur la table. C : carnet. Échap : pause.',
     end: 'Fin de la première nuit',
   },
   en: {
@@ -54,7 +56,9 @@ const words = {
     settings: 'Settings',
     full: 'Full screen',
     failed: 'Your browser cannot display this game.',
-    pause: 'Paused',
+    pause: 'Pause',
+    notebook: 'Notebook',
+    empty: 'Nothing yet.',
     title: 'Back to title',
     back: 'Back',
     loading: 'One moment',
@@ -74,7 +78,7 @@ const words = {
     light: 'Light mode',
     lightNote: 'Smaller pictures, no filmed takes. From the next start.',
     sharpness: 'Sharpness',
-    keys: 'Mouse or swipe: look. Click, Enter: skip a line. Arrows, digits: choose. Space: lean over the table. Esc: pause.',
+    keys: 'Mouse or swipe: look. Click, Enter: skip a line. Arrows, digits: choose. Space: lean over the table. C: notebook. Esc: pause.',
     end: 'End of the first night',
   },
 } as const;
@@ -191,8 +195,13 @@ export const run = async (
   ];
   const [menu, epilogue] = [get('menu'), get('epilogue')];
   const menuButton = get<HTMLButtonElement>('menu-button');
+  const bookButton = get<HTMLButtonElement>('book-button');
+  let playing: Production | undefined;
   const settings: Settings = readSettings();
   const first = create();
+  // A story that is not translated yet stays in the language it was written in.
+  if (!Object.values(first.lines).every((line) => line.en))
+    settings.language = 'fr';
   const store = new Store(first.scene.id);
   const chapters = first.chapters ?? [];
   let library = new Library(first.base, settings.light);
@@ -237,6 +246,9 @@ export const run = async (
     epilogue.hidden = true;
     menuButton.hidden = false;
     menuButton.textContent = say().pause;
+    playing = production;
+    bookButton.hidden = !production.journal;
+    bookButton.textContent = say().notebook;
     stage.focus();
     void player.start();
     // For automatic checks only: ?essai
@@ -250,6 +262,7 @@ export const run = async (
     menu.hidden = true;
     epilogue.hidden = true;
     menuButton.hidden = true;
+    bookButton.hidden = true;
     title.hidden = false;
     opening?.stop();
     opening = new Opening(canvas, first, library, settings.calmCamera);
@@ -277,8 +290,9 @@ export const run = async (
     }
     const resume = last
       ? [
-          button(`${say().resume} : ${chapterName(last.chapter)}`, () =>
-            start(last),
+          button(
+            `${say().resume}${settings.language === 'fr' ? ' : ' : ': '}${chapterName(last.chapter)}`,
+            () => start(last),
           ),
         ]
       : [];
@@ -299,27 +313,32 @@ export const run = async (
 
   // ---- After the night ----
 
+  const pageOf = (page: Epilogue): Node[] => [
+    make('h2', page.title),
+    ...page.blocks.flatMap((block) => {
+      if (block.items.length === 0) return [];
+      const list = make('ul');
+      list.append(
+        ...block.items.map((item) => {
+          const row = make('li');
+          const text = make(item.struck ? 's' : 'span', item.text);
+          if (item.written) text.className = 'written';
+          row.append(text);
+          if (item.note) row.append(make('small', item.note));
+          return row;
+        }),
+      );
+      return [make('h3', block.heading), list];
+    }),
+  ];
+
   const ending = (production: Production) => {
     const page = production.epilogue?.(settings.language);
     menuButton.hidden = true;
+    bookButton.hidden = true;
     if (!page) return showTitle(true);
     epilogue.replaceChildren(
-      make('h2', page.title),
-      ...page.blocks.flatMap((block) => {
-        if (block.items.length === 0) return [];
-        const list = make('ul');
-        list.append(
-          ...block.items.map((item) => {
-            const row = make('li');
-            const text = make(item.struck ? 's' : 'span', item.text);
-            if (item.written) text.className = 'written';
-            row.append(text);
-            if (item.note) row.append(make('small', item.note));
-            return row;
-          }),
-        );
-        return [make('h3', block.heading), list];
-      }),
+      ...pageOf(page),
       button(say().title, () => showTitle(true)),
     );
     epilogue.hidden = false;
@@ -335,6 +354,7 @@ export const run = async (
   };
   const close = () => {
     menu.hidden = true;
+    menu.classList.remove('book');
     if (player) {
       player.setPaused(false);
       stage.focus();
@@ -362,6 +382,21 @@ export const run = async (
       ...(document.fullscreenEnabled ? [button(say().full, fullScreen)] : []),
       button(say().title, () => showTitle(true)),
       make('p', say().keys),
+    );
+  };
+
+  const openBook = () => {
+    if (!player || !title.hidden || !epilogue.hidden) return;
+    const page = playing?.journal?.(settings.language);
+    if (!page) return;
+    player.setPaused(true);
+    const [first_, ...rest] = pageOf(page);
+    (first_ as HTMLElement).id = 'menu-title';
+    menu.classList.add('book');
+    show(
+      first_!,
+      button(say().back, close),
+      ...(rest.length ? rest : [make('p', say().empty)]),
     );
   };
 
@@ -460,11 +495,16 @@ export const run = async (
   };
 
   menuButton.onclick = openPause;
+  bookButton.onclick = openBook;
   addEventListener('menu', () => (menu.hidden ? openPause() : close()));
   addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       if (!menu.hidden) close();
       else openPause();
+    }
+    if (event.key.toLowerCase() === 'c' && !event.ctrlKey && !event.metaKey) {
+      if (menu.classList.contains('book')) close();
+      else if (menu.hidden) openBook();
     }
     const dialog = menu.hidden ? (title.hidden ? undefined : titleMenu) : menu;
     if (!dialog) return;

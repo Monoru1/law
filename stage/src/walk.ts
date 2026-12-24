@@ -45,7 +45,10 @@ export const walk = (
     },
     offer(options) {
       offered = options.map((option) => option.id);
-      for (const option of options) lines.add(option.line);
+      for (const { line, note } of options) {
+        lines.add(line);
+        if (note) lines.add(note);
+      }
     },
     chosen: (option) => hooks.chosen?.(option),
     noticed(spot) {
